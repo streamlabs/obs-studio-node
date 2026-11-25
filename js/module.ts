@@ -2036,6 +2036,8 @@ export interface IRecording extends IFileOutput {
 
 export interface ISimpleRecording extends IRecording {
     quality: ERecordingQuality,
+    /** Standalone lossy recording and its replay buffer choose an AAC or Opus bitrate for the active channel layout
+     * at start. Setting the encoder's bitrate explicitly overrides that default. Stream quality uses streaming audio. */
     audioEncoder: IAudioEncoder,
     lowCPU: boolean,
     streaming: ISimpleStreaming

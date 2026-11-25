@@ -5,10 +5,12 @@
 #include <vector>
 
 #include "nodeobs_configManager.hpp"
+#include "nodeobs_service.h"
 #include "nodeobs_settings.h"
 #include "obs-setup.hpp"
 #include "osn-encoders.hpp"
 #include "osn-error.hpp"
+#include "osn-simple-recording.hpp"
 #include "osn-video-encoder.hpp"
 #include "scoped-helpers.hpp"
 
@@ -25,6 +27,52 @@ std::string readSimpleStreamingSettings()
 }
 
 } // namespace
+
+TEST_CASE("Simple recording follows the active audio layout until the caller sets a bitrate", "[encoder-settings]")
+{
+	osn::tests::ObsSetup setupOBS;
+	OBSEncoderAutoRelease video = obs_video_encoder_create("obs_x264", "test-recording-video", nullptr, nullptr);
+	OBSEncoderAutoRelease audio = obs_audio_encoder_create("ffmpeg_aac", "test-recording-audio", nullptr, 0, nullptr);
+	REQUIRE(video);
+	REQUIRE(audio);
+	osn::SimpleRecording recording;
+	recording.quality = osn::RecQuality::HighQuality;
+	recording.videoEncoder = video;
+	recording.audioEncoder = audio;
+	OBSDataAutoRelease settings = obs_encoder_get_settings(audio);
+
+	auto checkBitrate = [&](speaker_layout layout, int expected) {
+		obs_audio_info info{48000, layout};
+		REQUIRE(obs_reset_audio(&info));
+		recording.UpdateEncoders();
+		CHECK(obs_data_get_int(settings, "bitrate") == expected);
+	};
+	checkBitrate(SPEAKERS_MONO, 96);
+	checkBitrate(SPEAKERS_5POINT1, 576);
+	checkBitrate(SPEAKERS_STEREO, 192);
+	OBSDataAutoRelease overrideSettings = obs_data_create();
+	obs_data_set_int(overrideSettings, "bitrate", 256);
+	obs_encoder_update(audio, overrideSettings);
+	checkBitrate(SPEAKERS_7POINT1, 256);
+}
+
+TEST_CASE("Legacy Simple recording applies the surround bitrate to its selected audio codec", "[encoder-settings]")
+{
+	osn::tests::ObsSetup setupOBS;
+	obs_audio_info info{48000, SPEAKERS_5POINT1};
+	REQUIRE(obs_reset_audio(&info));
+	for (const char *codec : {"aac", "opus"}) {
+		const std::string id = std::string("ffmpeg_") + codec;
+		osn::tests::ScopedConfigValue selected(ConfigManager::getInstance().getBasic(), "SimpleOutput", "RecAEncoder", id.c_str());
+		OBS_service::updateAudioRecordingEncoder(true);
+		const std::string name = std::string("simple_audio_recording_") + codec;
+		OBSEncoderAutoRelease encoder = obs_get_encoder_by_name(name.c_str());
+		REQUIRE(encoder);
+		CHECK(std::string(obs_get_encoder_codec(obs_encoder_get_id(encoder))) == codec);
+		OBSDataAutoRelease settings = obs_encoder_get_settings(encoder);
+		CHECK(obs_data_get_int(settings, "bitrate") == 576);
+	}
+}
 
 TEST_CASE("Missing NVENC diagnoses require a completed probe with an explicit cause", "[encoder-diagnostic]")
 {

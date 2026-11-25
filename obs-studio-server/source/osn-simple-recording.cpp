@@ -18,6 +18,7 @@
 
 #include "osn-simple-recording.hpp"
 #include "osn-audio-encoder.hpp"
+#include "osn-audio-bitrate.hpp"
 #include "osn-service.hpp"
 #include "osn-error.hpp"
 #include "shared.hpp"
@@ -312,6 +313,20 @@ static void UpdateRecordingSettings_crf(enum osn::RecQuality quality, osn::Simpl
 	obs_data_release(settings);
 }
 
+static void SetDefaultRecordingAudioBitrate(obs_encoder_t *encoder)
+{
+	if (!encoder)
+		return;
+	const char *id = obs_encoder_get_id(encoder);
+	const char *codec = obs_get_encoder_codec(id);
+	if (!codec || (strcmp(codec, "aac") != 0 && strcmp(codec, "opus") != 0))
+		return;
+
+	OBSDataAutoRelease settings = obs_encoder_get_settings(encoder);
+	if (!obs_data_has_user_value(settings, "bitrate"))
+		obs_data_set_default_int(settings, "bitrate", osn::GetSimpleRecordingAudioBitrate(id));
+}
+
 void osn::SimpleRecording::UpdateEncoders()
 {
 	if (videoEncoder && obs_encoder_active(videoEncoder))
@@ -334,16 +349,12 @@ void osn::SimpleRecording::UpdateEncoders()
 		}
 		break;
 	}
-	case RecQuality::HighQuality: {
-		if (!videoEncoder)
-			return;
-		UpdateRecordingSettings_crf(RecQuality::HighQuality, this);
-		break;
-	}
+	case RecQuality::HighQuality:
 	case RecQuality::HigherQuality: {
 		if (!videoEncoder)
 			return;
-		UpdateRecordingSettings_crf(RecQuality::HigherQuality, this);
+		UpdateRecordingSettings_crf(quality, this);
+		SetDefaultRecordingAudioBitrate(audioEncoder);
 		break;
 	}
 	default: {
@@ -497,10 +508,8 @@ obs_encoder_t *osn::ISimpleRecording::CreateLegacyVideoEncoder()
 
 obs_encoder_t *osn::ISimpleRecording::CreateLegacyAudioEncoder()
 {
-	obs_data_t *audioEncSettings = obs_data_create();
-	obs_data_set_int(audioEncSettings, "bitrate", 192); // Hardcoded default value
-	obs_encoder_t *audioEncoder = obs_audio_encoder_create("ffmpeg_aac", "audio-encoder", audioEncSettings, 0, nullptr);
-	obs_data_release(audioEncSettings);
+	obs_encoder_t *audioEncoder = obs_audio_encoder_create("ffmpeg_aac", "audio-encoder", nullptr, 0, nullptr);
+	SetDefaultRecordingAudioBitrate(audioEncoder);
 
 	osn::AudioEncoder::Manager::GetInstance().allocate(audioEncoder);
 

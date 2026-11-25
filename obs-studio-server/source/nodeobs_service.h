@@ -176,7 +176,6 @@ public:
 	static void setRecordingEncoder(obs_encoder_t *encoder);
 	static obs_encoder_t *getAudioStreamingEncoder(StreamServiceId serviceId);
 	static void setAudioStreamingEncoder(obs_encoder_t *encoder, StreamServiceId serviceId);
-	static obs_encoder_t *getAudioSimpleRecordingEncoder(void);
 	static void setAudioSimpleRecordingEncoder(obs_encoder_t *encoder);
 	static void setupRecordingAudioEncoder(void);
 	static void clearRecordingAudioEncoder(void);

@@ -24,6 +24,7 @@
 #include <filesystem>
 #endif
 #include "osn-error.hpp"
+#include "osn-audio-bitrate.hpp"
 #include "osn-file-output.hpp"
 #include "shared.hpp"
 #include "utility.hpp"
@@ -80,7 +81,6 @@ obs_video_info *base_canvas = nullptr;
 // Audio encoders
 const std::string ffmpeg_aac_id = "ffmpeg_aac";
 const std::string ffmpeg_opus_id = "ffmpeg_opus";
-std::string audioSimpleRecEncID;
 
 std::string videoEncoder;
 std::string videoQuality;
@@ -1513,13 +1513,18 @@ void OBS_service::updateAudioRecordingEncoder(bool isSimpleMode)
 			return;
 		}
 
-		audioSimpleRecEncID = "";
-
+		const int bitrate = osn::GetSimpleRecordingAudioBitrate(audioEncoder);
+		const char *encoderId = strcmp(codec, "opus") == 0 ? GetOpusEncoderForBitrate(bitrate) : GetAACEncoderForBitrate(bitrate);
+		if (!encoderId || strcmp(utility::GetSafeString(obs_get_encoder_codec(encoderId)), codec) != 0)
+			encoderId = audioEncoder;
+		OBSDataAutoRelease settings = obs_data_create();
+		obs_data_set_int(settings, "bitrate", bitrate);
 		std::string name = "simple_audio_recording_" + std::string(codec);
-
-		if (!createAudioEncoder(&audioSimpleRecordingEncoder, audioSimpleRecEncID, std::string(audioEncoder), 192, name.c_str(), 0))
+		obs_encoder_t *encoder = obs_audio_encoder_create(encoderId, name.c_str(), settings, 0, nullptr);
+		if (!encoder)
 			throw std::runtime_error("Failed to create audio simple recording encoder");
 
+		setAudioSimpleRecordingEncoder(encoder);
 		obs_encoder_set_audio(audioSimpleRecordingEncoder, obs_get_audio());
 		obs_encoder_set_video_mix(audioSimpleRecordingEncoder, obs_video_mix_get(0, OBS_RECORDING_VIDEO_RENDERING));
 	} else {
@@ -2733,11 +2738,6 @@ void OBS_service::setAudioStreamingEncoder(obs_encoder_t *encoder, StreamService
 		obs_encoder_release(audioStreamingEncoder[serviceId]);
 	}
 	audioStreamingEncoder[serviceId] = encoder;
-}
-
-obs_encoder_t *OBS_service::getAudioSimpleRecordingEncoder(void)
-{
-	return audioSimpleRecordingEncoder;
 }
 
 obs_encoder_t *OBS_service::getArchiveEncoder(void)

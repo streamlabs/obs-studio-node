@@ -1911,11 +1911,7 @@ void OBS_API::destroyOBS_API(void)
 	OBS_service::setAudioStreamingEncoder(nullptr, StreamServiceId::Main);
 	OBS_service::setAudioStreamingEncoder(nullptr, StreamServiceId::Second);
 
-	obs_encoder_t *audioRecordingEncoder = OBS_service::getAudioSimpleRecordingEncoder();
-	if (audioRecordingEncoder != NULL && (OBS_service::useRecordingPreset() || obs_get_multiple_rendering())) {
-		obs_encoder_release(audioRecordingEncoder);
-		audioRecordingEncoder = nullptr;
-	}
+	OBS_service::setAudioSimpleRecordingEncoder(nullptr);
 
 	obs_encoder_t *archiveEncoder = OBS_service::getArchiveEncoder();
 	if (archiveEncoder != NULL) {
