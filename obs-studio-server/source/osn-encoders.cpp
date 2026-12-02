@@ -62,9 +62,8 @@ const std::vector<osn::EncoderUtils::EncoderSettings> osn::EncoderUtils::videoEn
 	// NVIDIA NVENC AV1
 	{"NVIDIA NVENC AV1", ENCODER_NVENC_AV1_TEX, "NVIDIA NVENC AV1", ENCODER_NVENC_AV1_TEX, "", "", true, true, true, true, true, false, PRESET_NVENC,
 	 FAMILY_NVENC},
-	// Apple VT H264 Software Encoder
-	{"Apple VT H264 Software Encoder", APPLE_SOFTWARE_VIDEO_ENCODER, "Software (Apple, H.264)", APPLE_SOFTWARE_VIDEO_ENCODER, "", "", true, true, true,
-	 false, true, false, PRESET_APPLE, FAMILY_APPLE},
+	// Apple VT H264 Software Encoder - advanced mode only. It supports only ABR (Average Bitrate), but simple mode forces CBR for streaming and CRF for recording.
+	{"Apple VT H264 Software Encoder", APPLE_SOFTWARE_VIDEO_ENCODER, "", "", "", "", true, true, true, false, true, false, PRESET_APPLE, FAMILY_APPLE},
 	// Apple VT H264 Hardware Encoder
 	{"Apple VT H264 Hardware Encoder", APPLE_HARDWARE_VIDEO_ENCODER, "Hardware (Apple, H.264)", APPLE_HARDWARE_VIDEO_ENCODER, "", "", true, true, true,
 	 false, true, false, PRESET_APPLE, FAMILY_APPLE},
