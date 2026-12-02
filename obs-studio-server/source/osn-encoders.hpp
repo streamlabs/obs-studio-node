@@ -105,7 +105,6 @@ namespace EncoderUtils {
 
 bool isEncoderRegistered(const std::string &encoder);
 bool isCodecAvailableForService(const char *encoder, obs_service_t *service);
-bool isInvalidAppleEncoder(const char *encoderID);
 std::string getInternalEncoderFromSimple(const char *encoder);
 std::string getSimpleEncoderFromInternal(const char *encoder);
 std::string getEncoderFamily(const char *encoder);

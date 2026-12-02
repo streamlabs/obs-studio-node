@@ -1091,7 +1091,7 @@ static const char *translate_macvth264_encoder(std::string encoder)
 	if (strcmp(encoder.c_str(), "vt_h264_hw") == 0) {
 		newValue = APPLE_HARDWARE_VIDEO_ENCODER;
 	} else if (strcmp(encoder.c_str(), "vt_h264_sw") == 0) {
-		newValue = ADVANCED_ENCODER_X264; // fallback to x264 encoder because com.apple.videotoolbox.videoencoder.h264 is not functioning properly
+		newValue = APPLE_SOFTWARE_VIDEO_ENCODER;
 	} else {
 		newValue = std::string(encoder);
 	}
@@ -1907,7 +1907,7 @@ SubCategory OBS_settings::getAdvancedOutputStreamingSettings(config_t *config, b
 
 	// Encoder settings
 	const char *encoderID = config_get_string(config, "AdvOut", "Encoder");
-	if (encoderID == NULL || osn::EncoderUtils::isInvalidAppleEncoder(encoderID)) {
+	if (encoderID == NULL) {
 		encoderID = ADVANCED_ENCODER_X264;
 		config_set_string(config, "AdvOut", "Encoder", encoderID);
 		config_save_safe(config, "tmp", nullptr);
