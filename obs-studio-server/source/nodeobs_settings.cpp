@@ -1086,12 +1086,13 @@ void OBS_settings::getAdvancedAvailableEncoders(std::vector<std::pair<std::strin
 
 #ifdef __APPLE__
 std::string newValue;
-static const char *translate_macvth264_encoder(std::string encoder)
+static const char *translate_macvth264_encoder(std::string encoder, bool simpleMode)
 {
 	if (strcmp(encoder.c_str(), "vt_h264_hw") == 0) {
 		newValue = APPLE_HARDWARE_VIDEO_ENCODER;
 	} else if (strcmp(encoder.c_str(), "vt_h264_sw") == 0) {
-		newValue = APPLE_SOFTWARE_VIDEO_ENCODER;
+		// The software encoder is Advanced mode only (see osn-encoders.cpp), so Simple mode falls back to x264
+		newValue = simpleMode ? SIMPLE_ENCODER_X264 : APPLE_SOFTWARE_VIDEO_ENCODER;
 	} else {
 		newValue = std::string(encoder);
 	}
@@ -1138,9 +1139,9 @@ void OBS_settings::getSimpleOutputSettings(std::vector<SubCategory> *outputSetti
 
 #ifdef __APPLE__
 	const char *sEncoder = config_get_string(config, "SimpleOutput", "StreamEncoder");
-	config_set_string(config, "SimpleOutput", "StreamEncoder", translate_macvth264_encoder(std::string(sEncoder)));
+	config_set_string(config, "SimpleOutput", "StreamEncoder", translate_macvth264_encoder(std::string(sEncoder), true));
 	const char *rEncoder = config_get_string(config, "SimpleOutput", "RecEncoder");
-	config_set_string(config, "SimpleOutput", "RecEncoder", translate_macvth264_encoder(std::string(rEncoder)));
+	config_set_string(config, "SimpleOutput", "RecEncoder", translate_macvth264_encoder(std::string(rEncoder), true));
 #endif
 
 	entries.push_back(streamEncoder);
@@ -1748,7 +1749,7 @@ SubCategory OBS_settings::getAdvancedOutputStreamingSettings(config_t *config, b
 	std::string encoderCurrentValue = utility::GetSafeString(config_get_string(config, "AdvOut", "Encoder"));
 
 #ifdef __APPLE__
-	encoderCurrentValue = translate_macvth264_encoder(encoderCurrentValue);
+	encoderCurrentValue = translate_macvth264_encoder(encoderCurrentValue, false);
 	config_set_string(config, "AdvOut", "Encoder", encoderCurrentValue.c_str());
 #endif
 
@@ -2108,7 +2109,7 @@ void OBS_settings::getStandardRecordingSettings(SubCategory *subCategoryParamete
 		recEncoderCurrentValue = "none";
 
 #ifdef __APPLE__
-	recEncoderCurrentValue = translate_macvth264_encoder(std::string(recEncoderCurrentValue));
+	recEncoderCurrentValue = translate_macvth264_encoder(std::string(recEncoderCurrentValue), false);
 	config_set_string(config, "AdvOut", "RecEncoder", recEncoderCurrentValue);
 #endif
 
