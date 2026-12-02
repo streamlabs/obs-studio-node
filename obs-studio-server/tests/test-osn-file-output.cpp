@@ -270,9 +270,8 @@ TEST_CASE("CheckOutputDirectory accepts an ordinary folder", "[file-output]")
 	REQUIRE(osn::IFileOutput::CheckOutputDirectory(utf8(dir.path)).empty());
 }
 
-#ifdef WIN32
-// os_is_path_safe is a no-op off Windows, so the rejections only exist here. These also pin the
-// reason crossing from obs.dll into this static-CRT binary, where libobs' errno is not visible.
+// On Windows, obs-studio-server links the C runtime statically, so it can't see errno set inside
+// obs.dll. These tests make sure the reason still arrives through os_check_path_safe's return value.
 TEST_CASE("CheckOutputDirectory names the folder and why it was rejected", "[file-output]")
 {
 	ScopedTempDir dir;
@@ -284,6 +283,22 @@ TEST_CASE("CheckOutputDirectory names the folder and why it was rejected", "[fil
 		REQUIRE_THAT(error, ContainsSubstring(missing));
 		REQUIRE_THAT(error, ContainsSubstring("does not exist"));
 	}
+
+	SECTION("regular file")
+	{
+		const auto file = dir.path / "file.mp4";
+		std::ofstream(file, std::ios::binary) << "x";
+		const std::string error = osn::IFileOutput::CheckOutputDirectory(utf8(file));
+		REQUIRE_THAT(error, ContainsSubstring(utf8(file)));
+		REQUIRE_THAT(error, ContainsSubstring("is not a folder"));
+	}
+}
+
+#ifdef WIN32
+// Links, junctions, and mounted folders are only rejected on Windows.
+TEST_CASE("CheckOutputDirectory rejects Windows-only unsafe folders", "[file-output]")
+{
+	ScopedTempDir dir;
 
 	// A bare root has nothing below it to open, so libobs must check the root itself -- this is a
 	// recording drive that has been disconnected while selected at its root.
@@ -304,15 +319,6 @@ TEST_CASE("CheckOutputDirectory names the folder and why it was rejected", "[fil
 		REQUIRE_THAT(error, ContainsSubstring("does not exist"));
 	}
 
-	SECTION("regular file")
-	{
-		const auto file = dir.path / "file.mp4";
-		std::ofstream(file, std::ios::binary) << "x";
-		const std::string error = osn::IFileOutput::CheckOutputDirectory(utf8(file));
-		REQUIRE_THAT(error, ContainsSubstring(utf8(file)));
-		REQUIRE_THAT(error, ContainsSubstring("is not a folder"));
-	}
-
 	SECTION("junction")
 	{
 		const auto target = dir.path / "target";
@@ -327,5 +333,18 @@ TEST_CASE("CheckOutputDirectory names the folder and why it was rejected", "[fil
 		REQUIRE_THAT(error, ContainsSubstring(utf8(junction)));
 		REQUIRE_THAT(error, ContainsSubstring("symbolic link, junction, or mounted folder"));
 	}
+}
+#else
+// Off Windows, links are ordinary (/tmp is one on macOS), so a linked folder is accepted.
+TEST_CASE("CheckOutputDirectory follows a symbolic link to a folder", "[file-output]")
+{
+	ScopedTempDir dir;
+	const auto target = dir.path / "target";
+	const auto link = dir.path / "link";
+	REQUIRE(std::filesystem::create_directory(target));
+	std::filesystem::create_directory_symlink(target, link);
+	dir.links.push_back(link);
+
+	REQUIRE(osn::IFileOutput::CheckOutputDirectory(utf8(link)).empty());
 }
 #endif
