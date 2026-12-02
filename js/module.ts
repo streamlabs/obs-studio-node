@@ -2582,6 +2582,24 @@ interface IAutoOptimizer {
 interface INodeObs {
     [key: string]: any;
 
+    /** Returns a detached snapshot of video items in the named scene in native scene order.
+     * Coordinates are axis-aligned canvas bounds after crop, scale, bounds and rotation.
+     * @param sceneName OBS scene name.
+     * @throws {TypeError} If the scene name is not a string.
+     * @throws {Error} If the scene or connection is unavailable.
+     */
+    OBS_content_getSceneItemBounds(sceneName: string): Array<{id: number, x: number, y: number, width: number, height: number, visible: boolean}>;
+
+    /** Queues preview-only guides in canvas coordinates on the named display. Pass null for an unused axis.
+     * The guides expire with the display. Updates to a destroyed display are ignored.
+     * @param displayName Name used to create the editor display.
+     * @param x Horizontal position of the vertical guide, or null to clear it.
+     * @param y Vertical position of the horizontal guide, or null to clear it.
+     * @throws {TypeError} If the name is not a string or a coordinate is neither finite nor null.
+     * @throws {Error} If disconnected.
+     */
+    OBS_content_setSnapGuides(displayName: string, x: number | null, y: number | null): void;
+
     /** Starts and manages Auto Optimizer runs. */
     readonly AutoOptimizer: IAutoOptimizer;
 

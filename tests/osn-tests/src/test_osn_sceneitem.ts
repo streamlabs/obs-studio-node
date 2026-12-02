@@ -65,6 +65,32 @@ describe(testName, () => {
         }
     });
 
+    it('reports detached editor bounds after crop and rotation and validates guide coordinates', () => {
+        const scene = osn.SceneFactory.fromName(sceneName);
+        const color = osn.InputFactory.create(EOBSInputTypes.ColorSource, 'alignment-reference', {width: 80, height: 40});
+        const item = scene.add(color);
+        try {
+            item.position = {x: 200, y: 100};
+            item.rotation = 90;
+            item.crop = {left: 10, right: 10, top: 0, bottom: 0};
+            const [bounds] = osn.NodeObs.OBS_content_getSceneItemBounds(sceneName);
+            expect(bounds.id).to.equal(item.id);
+            expect(bounds.width).to.be.closeTo(40, 0.01);
+            expect(bounds.height).to.be.closeTo(60, 0.01);
+            expect(bounds.visible).to.equal(true);
+            item.visible = false;
+            expect(osn.NodeObs.OBS_content_getSceneItemBounds(sceneName)[0].visible).to.equal(false);
+            expect(bounds.visible).to.equal(true);
+            expect(() => osn.NodeObs.OBS_content_getSceneItemBounds('missing editor scene')).to.throw(Error);
+            expect(() => osn.NodeObs.OBS_content_setSnapGuides('removed display', NaN, null)).to.throw(TypeError);
+            expect(() => osn.NodeObs.OBS_content_setSnapGuides('removed display', null, null)).not.to.throw();
+        } finally {
+            item.remove();
+            color.release();
+            osn.InputFactory.fromName(sourceName).release();
+        }
+    });
+
     it('Get scene item id', () => {
         let sceneItemId: number = undefined;
 

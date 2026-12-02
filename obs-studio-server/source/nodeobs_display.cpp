@@ -1560,6 +1560,8 @@ void OBS::Display::DisplayCallback(void *displayPtr, uint32_t cx, uint32_t cy)
 		}
 	}
 
+	if (scene && dp->m_shouldDrawUI)
+		dp->DrawSnapGuides(sourceW, sourceH, solid_color);
 	obs_source_release(source);
 	gs_projection_pop();
 	gs_viewport_pop();
@@ -1688,6 +1690,49 @@ LRESULT CALLBACK OBS::Display::DisplayWndProc(_In_ HWND hwnd, _In_ UINT uMsg, _I
 }
 
 #endif
+
+void OBS::Display::SetSnapGuides(float x, float y)
+{
+	std::lock_guard lock(m_snapGuideMutex);
+	m_snapGuides = {x, y};
+}
+
+void OBS::Display::DrawSnapGuides(uint32_t width, uint32_t height, gs_eparam_t *color)
+{
+	std::pair<float, float> guides;
+	{
+		std::lock_guard lock(m_snapGuideMutex);
+		guides = m_snapGuides;
+	}
+	const auto [x, y] = guides;
+	const bool vertical = x >= 0 && x <= width;
+	const bool horizontal = y >= 0 && y <= height;
+	if ((!vertical && !horizontal) || !m_boxTris || !width || !height || !m_previewSize.first || !m_previewSize.second)
+		return;
+
+	gs_ortho(0.0f, float(width), 0.0f, float(height), -100.0f, 100.0f);
+	gs_set_viewport(m_previewOffset.first, m_previewOffset.second, m_previewSize.first, m_previewSize.second);
+	vec4 cyan;
+	vec4_set(&cyan, 0, 1, 1, 0.8f);
+	gs_effect_set_vec4(color, &cyan);
+	gs_load_vertexbuffer(m_boxTris->Update(false));
+	auto draw = [](float left, float top, float w, float h) {
+		gs_matrix_push();
+		gs_matrix_identity();
+		gs_matrix_translate3f(left, top, 0);
+		gs_matrix_scale3f(w, h, 1);
+		gs_draw(GS_TRISTRIP, 0, 4);
+		gs_matrix_pop();
+	};
+	const float lineWidth = float(width) * std::min(1.0f, 2.0f / m_previewSize.first);
+	const float lineHeight = float(height) * std::min(1.0f, 2.0f / m_previewSize.second);
+	while (gs_effect_loop(m_gsSolidEffect, "Solid")) {
+		if (vertical)
+			draw(std::clamp(x - lineWidth / 2, 0.0f, float(width) - lineWidth), 0, lineWidth, float(height));
+		if (horizontal)
+			draw(0, std::clamp(y - lineHeight / 2, 0.0f, float(height) - lineHeight), float(width), lineHeight);
+	}
+}
 
 bool OBS::Display::GetDrawGuideLines(void)
 {

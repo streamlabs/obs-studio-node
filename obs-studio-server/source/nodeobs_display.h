@@ -86,6 +86,7 @@ public:
 	void SetRotationHandleColor(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255u);
 	bool GetDrawGuideLines(void);
 	void SetDrawGuideLines(bool drawGuideLines);
+	void SetSnapGuides(float x, float y);
 	bool GetDrawRotationHandle();
 	void SetDrawRotationHandle(bool drawRotationHandle);
 	void UpdatePreviewArea();
@@ -130,6 +131,9 @@ private:
 	gs_texture_t *m_overflowNightTexture;
 	gs_texture_t *m_overflowDayTexture;
 	static std::mutex m_displayMtx;
+	std::mutex m_snapGuideMutex;
+	std::pair<float, float> m_snapGuides{-1.0f, -1.0f};
+	void DrawSnapGuides(uint32_t width, uint32_t height, gs_eparam_t *color);
 
 	GS::VertexBuffer *m_textVertices;
 

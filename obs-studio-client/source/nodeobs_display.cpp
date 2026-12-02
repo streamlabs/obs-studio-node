@@ -34,6 +34,7 @@
 #include "video.hpp"
 
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <thread>
@@ -302,6 +303,52 @@ Napi::Value display::OBS_content_setShouldDrawUI(const Napi::CallbackInfo &info)
 		return info.Env().Undefined();
 
 	conn->call("Display", "OBS_content_setShouldDrawUI", {ipc::value(key), ipc::value(drawUI)});
+	return info.Env().Undefined();
+}
+
+Napi::Value display::GetSceneItemBounds(const Napi::CallbackInfo &info)
+{
+	if (!info[0].IsString())
+		throw Napi::TypeError::New(info.Env(), "Expected a scene name.");
+	auto conn = Controller::GetInstance().GetConnection();
+	if (!conn)
+		throw Napi::Error::New(info.Env(), "OSN is disconnected.");
+	auto response = conn->call_synchronous_helper("Display", "GetSceneItemBounds", {ipc::value(info[0].ToString().Utf8Value())});
+	if (!ValidateResponse(info, response))
+		return info.Env().Undefined();
+	if ((response.size() - 1) % 6 != 0)
+		throw Napi::Error::New(info.Env(), "Invalid scene bounds response.");
+	auto items = Napi::Array::New(info.Env(), (response.size() - 1) / 6);
+	for (size_t i = 1; i < response.size(); i += 6) {
+		auto item = Napi::Object::New(info.Env());
+		item.Set("id", static_cast<double>(response[i].value_union.i64));
+		item.Set("x", response[i + 1].value_union.fp32);
+		item.Set("y", response[i + 2].value_union.fp32);
+		item.Set("width", response[i + 3].value_union.fp32);
+		item.Set("height", response[i + 4].value_union.fp32);
+		item.Set("visible", response[i + 5].value_union.ui32 != 0);
+		items.Set(static_cast<uint32_t>((i - 1) / 6), item);
+	}
+	return items;
+}
+
+Napi::Value display::SetSnapGuides(const Napi::CallbackInfo &info)
+{
+	if (!info[0].IsString())
+		throw Napi::TypeError::New(info.Env(), "Expected a display name.");
+	auto coordinate = [&](const Napi::Value &value) {
+		if (value.IsNull())
+			return -1.0f;
+		if (!value.IsNumber() || !std::isfinite(value.As<Napi::Number>().FloatValue()))
+			throw Napi::TypeError::New(info.Env(), "Expected a finite guide coordinate or null.");
+		return value.As<Napi::Number>().FloatValue();
+	};
+	float x = coordinate(info[1]);
+	float y = coordinate(info[2]);
+	auto conn = Controller::GetInstance().GetConnection();
+	if (!conn)
+		throw Napi::Error::New(info.Env(), "OSN is disconnected.");
+	conn->call("Display", "SetSnapGuides", {ipc::value(info[0].ToString().Utf8Value()), ipc::value(x), ipc::value(y)});
 	return info.Env().Undefined();
 }
 
@@ -577,6 +624,8 @@ void display::Init(Napi::Env env, Napi::Object exports)
 	exports.Set(Napi::String::New(env, "OBS_content_setPaddingColor"), Napi::Function::New(env, display::OBS_content_setPaddingColor));
 	exports.Set(Napi::String::New(env, "OBS_content_setCropOutlineColor"), Napi::Function::New(env, display::OBS_content_setCropOutlineColor));
 	exports.Set(Napi::String::New(env, "OBS_content_setShouldDrawUI"), Napi::Function::New(env, display::OBS_content_setShouldDrawUI));
+	exports.Set("OBS_content_getSceneItemBounds", Napi::Function::New(env, display::GetSceneItemBounds));
+	exports.Set("OBS_content_setSnapGuides", Napi::Function::New(env, display::SetSnapGuides));
 	exports.Set(Napi::String::New(env, "OBS_content_setDrawGuideLines"), Napi::Function::New(env, display::OBS_content_setDrawGuideLines));
 	exports.Set(Napi::String::New(env, "OBS_content_setDrawRotationHandle"), Napi::Function::New(env, display::OBS_content_setDrawRotationHandle));
 	exports.Set(Napi::String::New(env, "OBS_content_createIOSurface"), Napi::Function::New(env, display::OBS_content_createIOSurface));

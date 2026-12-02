@@ -31,6 +31,8 @@
 #include "osn-common.hpp"
 #include "osn-screenshot.hpp"
 
+#include <obs.hpp>
+#include <cmath>
 #include <cstring>
 #include <thread>
 
@@ -228,6 +230,10 @@ void OBS_content::Register(ipc::server &srv)
 
 	cls->register_function(std::make_shared<ipc::function>("OBS_content_setShouldDrawUI", std::vector<ipc::type>{ipc::type::String, ipc::type::Int32},
 							       OBS_content_setShouldDrawUI));
+
+	cls->register_function(std::make_shared<ipc::function>("GetSceneItemBounds", std::vector<ipc::type>{ipc::type::String}, GetSceneItemBounds));
+	cls->register_function(
+		std::make_shared<ipc::function>("SetSnapGuides", std::vector<ipc::type>{ipc::type::String, ipc::type::Float, ipc::type::Float}, SetSnapGuides));
 
 	cls->register_function(std::make_shared<ipc::function>("OBS_content_setDrawGuideLines", std::vector<ipc::type>{ipc::type::String, ipc::type::Int32},
 							       OBS_content_setDrawGuideLines));
@@ -788,6 +794,47 @@ void OBS_content::OBS_content_getDisplayPreviewSize(void *data, const int64_t id
 	rval.push_back(ipc::value((int32_t)size.first));
 	rval.push_back(ipc::value((int32_t)size.second));
 	AUTO_DEBUG;
+}
+
+void OBS_content::GetSceneItemBounds(void *, int64_t, const std::vector<ipc::value> &args, std::vector<ipc::value> &rval)
+{
+	OBSSourceAutoRelease source = obs_get_source_by_name(args[0].value_str.c_str());
+	obs_scene_t *scene = obs_scene_from_source(source);
+	if (!scene) {
+		PRETTY_ERROR_RETURN(ErrorCode::InvalidReference, "Scene does not exist.");
+	}
+	rval.emplace_back((uint64_t)ErrorCode::Ok);
+	obs_scene_enum_items(
+		scene,
+		[](obs_scene_t *, obs_sceneitem_t *item, void *param) {
+			if (!(obs_source_get_output_flags(obs_sceneitem_get_source(item)) & OBS_SOURCE_VIDEO))
+				return true;
+			obs_sceneitem_force_update_transform(item);
+			vec3 tl, br;
+			GetItemBox(item, tl, br);
+			if (!std::isfinite(tl.x) || !std::isfinite(tl.y) || !std::isfinite(br.x) || !std::isfinite(br.y) || br.x <= tl.x || br.y <= tl.y)
+				return true;
+			auto &result = *static_cast<std::vector<ipc::value> *>(param);
+			result.emplace_back(obs_sceneitem_get_id(item));
+			result.emplace_back(tl.x);
+			result.emplace_back(tl.y);
+			result.emplace_back(br.x - tl.x);
+			result.emplace_back(br.y - tl.y);
+			result.emplace_back((uint32_t)obs_sceneitem_visible(item));
+			return true;
+		},
+		&rval);
+}
+
+void OBS_content::SetSnapGuides(void *, int64_t, const std::vector<ipc::value> &args, std::vector<ipc::value> &rval)
+{
+	std::scoped_lock lock(displaysMutex);
+	if (RejectDisplayCallDuringShutdown(rval))
+		return;
+	auto it = displays.find(args[0].value_str);
+	if (it != displays.end())
+		it->second->SetSnapGuides(args[1].value_union.fp32, args[2].value_union.fp32);
+	rval.emplace_back((uint64_t)ErrorCode::Ok);
 }
 
 void OBS_content::OBS_content_setDrawGuideLines(void *data, const int64_t id, const std::vector<ipc::value> &args, std::vector<ipc::value> &rval)

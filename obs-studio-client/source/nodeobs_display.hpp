@@ -35,6 +35,8 @@ Napi::Value OBS_content_setOutlineColor(const Napi::CallbackInfo &info);
 Napi::Value OBS_content_setCropOutlineColor(const Napi::CallbackInfo &info);
 Napi::Value OBS_content_setShouldDrawUI(const Napi::CallbackInfo &info);
 Napi::Value OBS_content_setDrawGuideLines(const Napi::CallbackInfo &info);
+Napi::Value GetSceneItemBounds(const Napi::CallbackInfo &info);
+Napi::Value SetSnapGuides(const Napi::CallbackInfo &info);
 Napi::Value OBS_content_setDrawRotationHandle(const Napi::CallbackInfo &info);
 Napi::Value OBS_content_createIOSurface(const Napi::CallbackInfo &info);
 Napi::Value OBS_content_takeScreenshot(const Napi::CallbackInfo &info);

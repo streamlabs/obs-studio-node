@@ -1174,6 +1174,15 @@ interface IAutoOptimizer {
 }
 interface INodeObs {
     [key: string]: any;
+    OBS_content_getSceneItemBounds(sceneName: string): Array<{
+        id: number;
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+        visible: boolean;
+    }>;
+    OBS_content_setSnapGuides(displayName: string, x: number | null, y: number | null): void;
     readonly AutoOptimizer: IAutoOptimizer;
     OBS_API_initAPI(options: IOBSAPIInitializationOptions): EVideoCodes;
     OBS_API_getModuleLoadFailures(): IObsModuleLoadFailure[];
