@@ -150,7 +150,11 @@ describe(testName, () => {
                 }
             }
         } finally {
-            await new Promise<void>((resolve) => server.close(() => resolve()));
+            await new Promise<void>((resolve) => {
+                server.close(() => resolve());
+                // Chromium can leave an unfinished request open after the browser source is released.
+                server.closeAllConnections();
+            });
         }
 
         obs = null;
