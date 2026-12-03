@@ -834,7 +834,7 @@ bool OBS_service::createVideoStreamingEncoder(StreamServiceId serviceId)
 		encoderId = config_get_string(ConfigManager::getInstance().getBasic(), "AdvOut", "Encoder");
 	}
 
-	if (encoderId == NULL || !osn::EncoderUtils::isEncoderRegistered(encoderId) || osn::EncoderUtils::isInvalidAppleEncoder(encoderId)) {
+	if (encoderId == NULL || !osn::EncoderUtils::isEncoderRegistered(encoderId)) {
 		encoderId = ADVANCED_ENCODER_X264;
 	}
 

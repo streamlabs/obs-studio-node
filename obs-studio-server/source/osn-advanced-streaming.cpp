@@ -513,7 +513,7 @@ void osn::IAdvancedStreaming::GetLegacySettings(void *data, const int64_t id, co
 	const char *encId = utility::GetSafeString(config_get_string(ConfigManager::getInstance().getBasic(), "AdvOut", "Encoder"));
 
 	//from old API - check for missing/bad encoder ID and reset to x264 if needed
-	if ((strlen(encId) == 0) || osn::EncoderUtils::isInvalidAppleEncoder(encId)) {
+	if (strlen(encId) == 0) {
 		blog(LOG_WARNING, "Invalid or missing encoder ID in basic.ini, defaulting to x264.");
 		encId = ADVANCED_ENCODER_X264;
 		config_set_string(ConfigManager::getInstance().getBasic(), "AdvOut", "Encoder", encId);

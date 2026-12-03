@@ -25,6 +25,9 @@
 #include <algorithm>
 #include <cerrno>
 #include <mutex>
+#ifdef __APPLE__
+#include <sys/stat.h>
+#endif
 
 const char *osn::RecordingOutputId(const std::string &format)
 {
@@ -166,7 +169,20 @@ void osn::IFileOutput::FindBestFilename(std::string &strPath, bool noSpace, File
 
 std::string osn::IFileOutput::CheckOutputDirectory(const std::string &path)
 {
-	switch (os_check_path_safe(path.c_str())) {
+	int error = os_check_path_safe(path.c_str());
+#ifdef __APPLE__
+	// OBS 33.0.1test11 only checks for an empty path on macOS. Remove this fallback once libobs includes OBS #807.
+	if (!error) {
+		struct stat info;
+		if (stat(path.c_str(), &info) != 0) {
+			const int reason = errno;
+			error = (reason == ENOENT || reason == ENOTDIR || reason == EACCES) ? reason : EINVAL;
+		} else if (!S_ISDIR(info.st_mode)) {
+			error = ENOTDIR;
+		}
+	}
+#endif
+	switch (error) {
 	case 0:
 		return "";
 	case ELOOP:
