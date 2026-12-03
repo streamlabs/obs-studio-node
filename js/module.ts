@@ -2606,6 +2606,21 @@ interface INodeObs {
     OBS_API_getModuleLoadFailures(): IObsModuleLoadFailure[];
 
     /**
+     * Checks whether the virtual camera is installed. On Windows the 64-bit
+     * registration must point to the camera DLL in the current OSN package.
+     * @returns `NotInstalled` on Windows when the registration is missing,
+     * unreadable or points to an earlier installation, or the packaged DLL is missing
+     */
+    OBS_service_isVirtualCamPluginInstalled(): EVcamInstalledStatus;
+
+    /**
+     * Installs the virtual camera. On Windows this requests administrator approval,
+     * waits for registration, and can repair an existing installation in place.
+     * @returns Zero on success, or a platform error code on failure or cancellation
+     */
+    OBS_service_installVirtualCamPlugin(): number;
+
+    /**
      * Requests a save of the legacy replay buffer. OBS 33 dispatches this through
      * the output's save procedure; no registered OBS hotkey is required.
      * A missing, inactive, or paused replay buffer is left unchanged.
