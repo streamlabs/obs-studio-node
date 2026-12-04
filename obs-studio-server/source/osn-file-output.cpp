@@ -20,10 +20,62 @@
 #include "osn-error.hpp"
 #include "shared.hpp"
 #include <osn-video.hpp>
+#include <obs.hpp>
 #include <util/platform.h>
 #include <algorithm>
 #include <cerrno>
 #include <mutex>
+#ifdef __APPLE__
+#include <sys/stat.h>
+#endif
+
+const char *osn::RecordingOutputId(const std::string &format)
+{
+	if (format == "hybrid_mp4")
+		return "mp4_output";
+	if (format == "hybrid_mov")
+		return "mov_output";
+	return "ffmpeg_muxer";
+}
+
+static bool supportsCompletedRecordingFile(const char *type)
+{
+	OBSOutputAutoRelease probe = obs_output_create(type, "hybrid-recording-capability", nullptr, nullptr);
+	calldata_t data = {};
+	const bool supported = probe && proc_handler_call(obs_output_get_proc_handler(probe), "get_last_file", &data);
+	calldata_free(&data);
+	return supported;
+}
+
+bool osn::RecordingOutputAvailable(const char *type)
+{
+	const bool mp4 = strcmp(type, "mp4_output") == 0;
+	if (!mp4 && strcmp(type, "mov_output") != 0)
+		return true;
+	if (!obs_initialized() || !obs_get_output_flags(type))
+		return false;
+
+	// Older obs-outputs registers both IDs but lacks the completed-file path and wrote signal.
+	if (mp4) {
+		static const bool supported = supportsCompletedRecordingFile("mp4_output");
+		return supported;
+	}
+	static const bool supported = supportsCompletedRecordingFile("mov_output");
+	return supported;
+}
+
+std::string osn::RecordingExtension(const std::string &format)
+{
+	if (format == "hybrid_mp4" || format == "fragmented_mp4")
+		return "mp4";
+	if (format == "hybrid_mov" || format == "fragmented_mov")
+		return "mov";
+	if (format == "hls")
+		return "m3u8";
+	if (format == "mpegts")
+		return "ts";
+	return format;
+}
 
 // Serialises resolve-and-claim against the release in OnOutputStopped(). Start() runs on an IPC
 // worker thread and the release on libobs' capture thread, and the check-then-set has to be atomic
@@ -117,7 +169,20 @@ void osn::IFileOutput::FindBestFilename(std::string &strPath, bool noSpace, File
 
 std::string osn::IFileOutput::CheckOutputDirectory(const std::string &path)
 {
-	switch (os_check_path_safe(path.c_str())) {
+	int error = os_check_path_safe(path.c_str());
+#ifdef __APPLE__
+	// OBS 33.0.1test11 only checks for an empty path on macOS. Remove this fallback once libobs includes OBS #807.
+	if (!error) {
+		struct stat info;
+		if (stat(path.c_str(), &info) != 0) {
+			const int reason = errno;
+			error = (reason == ENOENT || reason == ENOTDIR || reason == EACCES) ? reason : EINVAL;
+		} else if (!S_ISDIR(info.st_mode)) {
+			error = ENOTDIR;
+		}
+	}
+#endif
+	switch (error) {
 	case 0:
 		return "";
 	case ELOOP:

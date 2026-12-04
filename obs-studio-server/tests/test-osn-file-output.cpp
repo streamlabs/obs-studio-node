@@ -1,7 +1,12 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include "nodeobs_configManager.hpp"
+#include "nodeobs_service.h"
+#include "obs-setup.hpp"
+#include "osn-error.hpp"
 #include "osn-file-output.hpp"
 #include "osn-recording.hpp"
+#include "shared.hpp"
 #include <util/platform.h>
 #include <filesystem>
 #include <fstream>
@@ -219,6 +224,84 @@ public:
 	std::filesystem::path path;
 	std::vector<std::filesystem::path> links;
 };
+
+class RecordingWithoutPlugins {
+public:
+	RecordingWithoutPlugins()
+	{
+		REQUIRE(obs_startup("en-US", nullptr, nullptr));
+#ifdef __APPLE__
+		platform.init();
+		g_util_osx = &platform;
+#endif
+		const auto oldFile = configs.getRecord();
+		previousDirectory = oldFile.substr(0, oldFile.find_last_of("/\\"));
+		configs.reloadConfig();
+		configs.setAppdataPath(utf8(directory.path));
+	}
+
+	~RecordingWithoutPlugins()
+	{
+		OBS_service::setRecordingOutput(nullptr);
+		obs_wait_for_destroy_queue();
+		obs_shutdown();
+		configs.reloadConfig();
+		configs.setAppdataPath(previousDirectory);
+#ifdef __APPLE__
+		g_util_osx = previousPlatform;
+#endif
+	}
+
+private:
+	ScopedTempDir directory;
+	ConfigManager &configs = ConfigManager::getInstance();
+	std::string previousDirectory;
+#ifdef __APPLE__
+	UtilInt platform;
+	UtilInt *previousPlatform = g_util_osx;
+#endif
+};
+
+TEST_CASE("A missing Hybrid writer sends one recording error and preserves the saved format", "[file-output][hybrid]")
+{
+	RecordingWithoutPlugins setup;
+	auto *config = ConfigManager::getInstance().getBasic();
+	REQUIRE(config);
+	for (const char *mode : {"Simple", "Advanced"}) {
+		const char *section = strcmp(mode, "Simple") == 0 ? "SimpleOutput" : "AdvOut";
+		config_set_string(config, "Output", "Mode", mode);
+		for (const char *format : {"hybrid_mp4", "hybrid_mov"}) {
+			CAPTURE(mode, format);
+			config_set_string(config, section, "RecFormat", format);
+			std::vector<ipc::value> response;
+			OBS_service::OBS_service_startRecording(nullptr, 0, {}, response);
+			REQUIRE_FALSE(response.empty());
+			CHECK(static_cast<ErrorCode>(response[0].value_union.ui64) == ErrorCode::Error);
+			CHECK(std::string(config_get_string(config, section, "RecFormat")) == format);
+
+			response.clear();
+			OBS_service::Query(nullptr, 0, {}, response);
+			REQUIRE(response.size() == 6);
+			CHECK(response[1].value_str == "recording");
+			CHECK(response[2].value_str == "stop");
+			CHECK(response[3].value_union.i32 == OBS_OUTPUT_ERROR);
+			CHECK_THAT(response[4].value_str, ContainsSubstring("Hybrid"));
+			response.clear();
+			OBS_service::Query(nullptr, 0, {}, response);
+			REQUIRE(response.size() == 1);
+		}
+	}
+}
+
+TEST_CASE("An unavailable replacement writer leaves the previous recording output usable", "[file-output][hybrid]")
+{
+	osn::tests::ObsSetup setup;
+	auto *previous = OBS_service::getRecordingOutput();
+	REQUIRE_FALSE(obs_obj_invalid(previous));
+	CHECK_FALSE(OBS_service::createRecordingOutput("osn-test-unknown-recording-writer"));
+	REQUIRE(OBS_service::getRecordingOutput() == previous);
+	CHECK_FALSE(obs_obj_invalid(previous));
+}
 
 #ifdef WIN32
 // Same layout as REPARSE_DATA_BUFFER's MountPointReparseBuffer, which lives in the DDK headers.
