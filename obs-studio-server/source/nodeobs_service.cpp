@@ -1179,11 +1179,13 @@ bool OBS_service::createStreamingOutput(StreamServiceId serviceId)
 
 bool OBS_service::createRecordingOutput(const char *outputId)
 {
-	recordingOutput = obs_output_create(outputId, "recording_file_output", nullptr, nullptr);
-	if (recordingOutput == nullptr) {
+	auto *output = obs_output_create(outputId, "recording_file_output", nullptr, nullptr);
+	if (obs_obj_invalid(output)) {
+		obs_output_release(output);
 		return false;
 	}
 
+	setRecordingOutput(output);
 	connectOutputSignals(StreamServiceId::Main);
 
 	return true;
@@ -1623,12 +1625,13 @@ bool isConfiguredStreamingEncoderValid(StreamServiceId serviceId)
 bool isConfiguredRecordingEncoderValid(bool checkReplayBuffer)
 {
 	const char *encoder = nullptr;
-	const std::string simpleQuality = config_get_string(ConfigManager::getInstance().getBasic(), "SimpleOutput", "RecQuality");
-	const std::string advancedRecEncoder = config_get_string(ConfigManager::getInstance().getBasic(), "AdvOut", "RecEncoder");
-	const std::string currentOutputMode = config_get_string(ConfigManager::getInstance().getBasic(), "Output", "Mode");
-	bool isSimpleMode = currentOutputMode.compare("Simple") == 0;
+	config_t *config = ConfigManager::getInstance().getBasic();
+	const std::string simpleQuality = utility::GetSafeString(config_get_string(config, "SimpleOutput", "RecQuality"));
+	const std::string advancedRecEncoder = utility::GetSafeString(config_get_string(config, "AdvOut", "RecEncoder"));
+	const char *mode = config_get_string(config, "Output", "Mode");
+	const bool isSimpleMode = !mode || strcmp(mode, "Simple") == 0;
 	const char *section = isSimpleMode ? "SimpleOutput" : "AdvOut";
-	bool replayBufferUsesStream = config_get_bool(ConfigManager::getInstance().getBasic(), section, "replayBufferUseStreamOutput");
+	bool replayBufferUsesStream = config_get_bool(config, section, "replayBufferUseStreamOutput");
 	bool simpleUsesStream = false;
 	bool advancedUsesStream = false;
 
@@ -1655,8 +1658,8 @@ bool isConfiguredRecordingEncoderValid(bool checkReplayBuffer)
 		field = "Encoder";
 	else if (simpleUsesStream)
 		field = "StreamEncoder";
-	encoder = config_get_string(ConfigManager::getInstance().getBasic(), section, field);
-	std::string container = utility::GetSafeString(config_get_string(ConfigManager::getInstance().getBasic(), section, "RecFormat"));
+	encoder = utility::GetSafeString(config_get_string(config, section, field));
+	std::string container = utility::GetSafeString(config_get_string(config, section, "RecFormat"));
 	if (!osn::EncoderUtils::isEncoderCompatibleRecording(encoder, container, isSimpleMode)) {
 		blog(LOG_ERROR, "The selected encoder '%s' is not compatible with the recording format '%s'.", encoder, container.c_str());
 		return false;
@@ -1718,53 +1721,46 @@ bool OBS_service::updateRecordingEncoders(bool isSimpleMode, StreamServiceId ser
 	return useStreamEncoder;
 }
 
+static bool failRecordingStart(const std::string &message, int code = OBS_OUTPUT_ERROR)
+{
+	blog(LOG_WARNING, "Failed to start recording: %s", message.c_str());
+	SignalInfo signal("recording", "stop");
+	signal.setErrorMessage(message);
+	signal.setCode(code);
+	std::lock_guard<std::mutex> lock(signalMutex);
+	outputSignal.push(signal);
+	return false;
+}
+
 bool OBS_service::startRecording(void)
 {
-	//check encoder for recording compatibility with the configured recording format
-	if (!isConfiguredRecordingEncoderValid(false)) {
-		//update config recording format = mkv because it supports all encoder types
-		const char *mode = config_get_string(ConfigManager::getInstance().getBasic(), "Output", "Mode");
-		if (mode == nullptr) {
-			mode = "Simple";
-		}
-		if (strcmp(mode, "Simple") == 0) {
-			config_set_string(ConfigManager::getInstance().getBasic(), "SimpleOutput", "RecFormat", "mkv");
-		} else {
-			config_set_string(ConfigManager::getInstance().getBasic(), "AdvOut", "RecFormat", "mkv");
-		}
-		config_save_safe(ConfigManager::getInstance().getBasic(), "tmp", nullptr);
-		blog(LOG_INFO, "Recording format was updated to 'mkv' to ensure compatibility with the selected encoder.");
-
-		//set failure info
-		SignalInfo signal = SignalInfo("recording", "stop");
-		signal.setErrorMessage("The selected recording encoder is not compatible with the selected recording format. Please update these settings.");
-		std::unique_lock<std::mutex> ulock(signalMutex);
-		signal.setCode(OBS_OUTPUT_ERROR);
-		outputSignal.push(signal);
-		return false;
+	config_t *config = ConfigManager::getInstance().getBasic();
+	const char *mode = config_get_string(config, "Output", "Mode");
+	const bool isSimpleMode = !mode || strcmp(mode, "Simple") == 0;
+	const bool lossless = isSimpleMode && strcmp(utility::GetSafeString(config_get_string(config, "SimpleOutput", "RecQuality")), "Lossless") == 0;
+	const char *section = isSimpleMode ? "SimpleOutput" : "AdvOut";
+	const char *outputId = osn::RecordingOutputId(utility::GetSafeString(config_get_string(config, section, "RecFormat")));
+	if (!lossless && !osn::RecordingOutputAvailable(outputId)) {
+		return failRecordingStart(
+			"The installed OBS build does not support the selected Hybrid recording format. Choose another recording format in Settings.");
 	}
 
-	std::string currentOutputMode = config_get_string(ConfigManager::getInstance().getBasic(), "Output", "Mode");
-	bool isSimpleMode = currentOutputMode.compare("Simple") == 0;
-	std::string simpleQuality = config_get_string(ConfigManager::getInstance().getBasic(), "SimpleOutput", "RecQuality");
+	if (!isConfiguredRecordingEncoderValid(false)) {
+		config_set_string(config, section, "RecFormat", "mkv");
+		config_save_safe(config, "tmp", nullptr);
+		blog(LOG_INFO, "Recording format was updated to 'mkv' to ensure compatibility with the selected encoder.");
+		return failRecordingStart("The selected recording encoder is not compatible with the selected recording format. Please update these settings.");
+	}
 
 	bool useStreamEncoder = false;
 
 	usingRecordingPreset = true;
-	if (isSimpleMode && simpleQuality.compare("Lossless") == 0) {
+	if (lossless) {
 		LoadRecordingPreset_Lossless();
 		ffmpegOutput = true;
 	} else {
-		const char *section = isSimpleMode ? "SimpleOutput" : "AdvOut";
-		const auto format = utility::GetSafeString(config_get_string(ConfigManager::getInstance().getBasic(), section, "RecFormat"));
-		const char *outputId = osn::RecordingOutputId(format);
-		if (!osn::RecordingOutputAvailable(outputId)) {
-			blog(LOG_ERROR, "Recording output '%s' is unavailable or lacks file completion support", outputId);
-			return false;
-		}
-		obs_output_release(recordingOutput);
 		if (!createRecordingOutput(outputId))
-			return false;
+			return failRecordingStart("Could not create the output for the selected recording format.");
 
 		if (!(obs_get_multiple_rendering() && obs_get_replay_buffer_rendering_mode() == OBS_RECORDING_REPLAY_BUFFER_RENDERING &&
 		      isReplayBufferActive)) {
@@ -1777,7 +1773,7 @@ bool OBS_service::startRecording(void)
 	if (isSimpleMode) {
 		obs_output_set_audio_encoder(recordingOutput, useStreamEncoder ? audioStreamingEncoder[0] : audioSimpleRecordingEncoder, 0);
 	} else {
-		int tracks = int(config_get_int(ConfigManager::getInstance().getBasic(), "AdvOut", "RecTracks"));
+		int tracks = int(config_get_int(config, "AdvOut", "RecTracks"));
 		int idx = 0;
 		for (int i = 0; i < MAX_AUDIO_MIXES; i++) {
 			if ((tracks & (1 << i)) != 0) {
@@ -1797,32 +1793,12 @@ bool OBS_service::startRecording(void)
 		obs_output_set_last_error(recordingOutput, "The selected recording format does not support the configured audio or video codec.");
 		isRecording = false;
 	}
-	{
-		const char *error = obs_output_get_last_error(recordingOutput);
-		if (error) {
-			blog(LOG_INFO, "Last recording error: %s", error);
-		} else {
-			blog(LOG_INFO, "Last recording error: (null)");
-		}
-	}
 	outdated_driver_error::instance()->set_active(false);
 	if (!isRecording) {
-		blog(LOG_INFO, "Recording start failed recording error");
-		SignalInfo signal = SignalInfo("recording", "stop");
-		std::string outdated_driver_error = outdated_driver_error::instance()->get_error();
-		if (outdated_driver_error.size() != 0) {
-			signal.setErrorMessage(outdated_driver_error);
-			signal.setCode(OBS_OUTPUT_OUTDATED_DRIVER);
-		} else {
-			const char *error = obs_output_get_last_error(recordingOutput);
-			if (error) {
-				signal.setErrorMessage(error);
-				blog(LOG_INFO, "Last recording error: %s", error);
-			}
-			signal.setCode(OBS_OUTPUT_ERROR);
-		}
-		std::unique_lock<std::mutex> ulock(signalMutex);
-		outputSignal.push(signal);
+		const auto driverError = outdated_driver_error::instance()->get_error();
+		if (!driverError.empty())
+			return failRecordingStart(driverError, OBS_OUTPUT_OUTDATED_DRIVER);
+		return failRecordingStart(utility::GetSafeString(obs_output_get_last_error(recordingOutput)));
 	}
 	return isRecording;
 }

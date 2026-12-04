@@ -130,7 +130,8 @@ describe('Hybrid recording', function () {
 
     // CI exports its pinned OBS package independently of the recording capability under test.
     if (process.env.LibOBSVersion === '33.0.1test6') {
-        it('Hides and rejects Hybrid recording with the older test6 writer', () => {
+        it('Hides and rejects Hybrid recording with the older test6 writer', async () => {
+            obs.connectOutputSignals();
             for (const mode of ['Simple', 'Advanced']) {
                 const formats = listedRecordingFormats(mode);
                 expect(formats).to.include.members(['mp4', 'mov']);
@@ -144,6 +145,15 @@ describe('Hybrid recording', function () {
                     for (const format of [osn.ERecordingFormat.HybridMP4, osn.ERecordingFormat.HybridMOV]) {
                         recording.format = format;
                         expect(() => recording.start()).to.throw(/does not support Hybrid recording/);
+
+                        obs.setSetting(EOBSSettingsCategories.Output, 'RecFormat', format);
+                        expect(obs.getSetting(EOBSSettingsCategories.Output, 'RecFormat')).to.equal(format);
+                        osn.NodeObs.OBS_service_startRecording();
+                        const failure = await obs.getNextSignalInfo(EOBSOutputType.Recording, EOBSOutputSignal.Stop);
+                        expect(failure.signal).to.equal(EOBSOutputSignal.Stop);
+                        expect(failure.code).to.equal(osn.EOutputCode.Error);
+                        expect(failure.error).to.include('Hybrid');
+                        expect(obs.getSetting(EOBSSettingsCategories.Output, 'RecFormat')).to.equal(format);
                     }
                 } finally {
                     if (simple) osn.SimpleRecordingFactory.destroy(simple);
