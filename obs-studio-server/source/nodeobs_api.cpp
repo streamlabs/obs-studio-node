@@ -937,7 +937,7 @@ static void loadModules()
 	loadPlugins(g_moduleDirectory + "/obs-plugins/64bit", g_moduleDirectory + "/data/obs-plugins/%module%", OBS_MODULE_TYPE_LEGACY_PLUGIN);
 	loadPlugins(slobs_plugin + "/obs-plugins/64bit", slobs_plugin + "/data/obs-plugins/%module%", OBS_MODULE_TYPE_LEGACY_PLUGIN);
 #elif defined(__APPLE__)
-	// The compiled OBS list includes frontend-tools, which OSN omits. Its loader stops at the first missing bundle.
+	// Enumerate the shipped bundles because the OBS core list includes frontend-tools, which OSN omits.
 	loadPlugins(g_moduleDirectory + "/PlugIns/%module%.plugin/Contents/MacOS/", g_moduleDirectory + "/PlugIns/%module%.plugin/Contents/Resources/",
 		    OBS_MODULE_TYPE_CORE);
 #endif
