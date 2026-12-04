@@ -17,11 +17,10 @@
 ******************************************************************************/
 
 #if defined(_WIN32)
-#include "Shlobj.h"
+#include "gpu-preference-win.hpp"
+#include <mutex>
 #endif
 
-#include <fstream>
-#include <string>
 #include "controller.hpp"
 #include "fader.hpp"
 #include "filter.hpp"
@@ -58,51 +57,17 @@
 #include "enhanced-broadcasting-simple-streaming.hpp"
 
 #if defined(_WIN32)
-// Checks ForceGPUAsRenderDevice setting
-extern "C" __declspec(dllexport) DWORD NvOptimusEnablement = [] {
-	LPWSTR roamingPath;
-	std::wstring filePath;
-	std::string line;
-	std::fstream file;
-	bool settingValue = true; // Default value (NvOptimusEnablement = 1)
-
-	if (FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &roamingPath))) {
-		// Couldn't find roaming app data folder path, assume default value
-		return settingValue;
-	} else {
-		filePath.assign(roamingPath);
-		filePath.append(L"\\slobs-client\\basic.ini");
-		CoTaskMemFree(roamingPath);
-	}
-
-	file.open(filePath);
-
-	if (file.is_open()) {
-		while (std::getline(file, line)) {
-			if (line.find("ForceGPUAsRenderDevice", 0) != std::string::npos) {
-				if (line.substr(line.find('=') + 1) == "false") {
-					settingValue = false;
-					file.close();
-					break;
-				}
-
-				break;
-			}
-		}
-	} else {
-		//Couldn't open config file, assume default value
-		return settingValue;
-	}
-
-	// Return setting value
-	return settingValue;
-}();
+extern "C" __declspec(dllexport) constinit DWORD NvOptimusEnablement = 1;
 #endif
 
 int main(int, char **, char **) {}
 
 Napi::Object main_node(Napi::Env env, Napi::Object exports)
 {
+#ifdef _WIN32
+	static std::once_flag gpu_preference;
+	std::call_once(gpu_preference, [] { NvOptimusEnablement = osn::ReadForceGpuAsRenderDevice(); });
+#endif
 #ifdef __APPLE__
 	g_util_osx = new UtilInt();
 	g_util_osx->init();

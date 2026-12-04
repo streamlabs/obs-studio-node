@@ -732,6 +732,7 @@ if(BUILD_TESTING)
             PRIVATE
                 "tests/test-cef-subprocess.cpp"
                 "tests/test-display-canvas-lifecycle.cpp"
+                "tests/test-gpu-preference-win.cpp"
                 "tests/test-token-label-policy.cpp"
                 "${PROJECT_SOURCE_DIR}/source/token-label-policy.cpp"
         )

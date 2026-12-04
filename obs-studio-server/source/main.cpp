@@ -66,6 +66,7 @@
 
 #ifdef _WIN32
 #include "cef-sandbox-host.hpp"
+#include "gpu-preference-win.hpp"
 #include "osn-common.hpp"
 #include <include/cef_sandbox_win.h>
 #include <util/windows/dll-blocklist.h>
@@ -186,6 +187,8 @@ static void SetCefMainBundlePath(const char *argv0)
 #endif
 
 #ifdef _WIN32
+extern "C" __declspec(dllexport) constinit DWORD NvOptimusEnablement = 1;
+
 extern "C" __declspec(dllexport) int RunConsoleMain(int argc, char *argv[], void *sandbox_info, cef_version_info_t *version_info)
 #else
 int main(int argc, char *argv[])
@@ -199,6 +202,7 @@ int main(int argc, char *argv[])
 	}
 	osn::cef::SetBootstrapSandboxInfo(sandbox_info);
 	install_dll_blocklist_hook();
+	NvOptimusEnablement = osn::ReadForceGpuAsRenderDevice();
 #endif
 #ifdef __APPLE__
 	std::string_view slobsStdOutPath("/tmp/slobs-stdout");

@@ -2,65 +2,17 @@
 
 #ifdef _WIN32
 
-#include "cef-subprocess.hpp"
 #include "token-label-policy.hpp"
 
 #include <util/base.h>
 
-#include <ShlObj.h>
-#include <Shellapi.h>
 #include <Windows.h>
-
-#include <filesystem>
-#include <fstream>
-#include <string>
 
 namespace {
 
 void *bootstrap_sandbox_info = nullptr;
 
-DWORD InitialNvOptimusPreference()
-{
-	int argument_count = 0;
-	LPWSTR *arguments = CommandLineToArgvW(GetCommandLineW(), &argument_count);
-	if (!arguments)
-		return 1;
-
-	const bool cef_process = osn::cef::ContainsCefProcessSwitch(argument_count, arguments);
-	LocalFree(arguments);
-	if (cef_process)
-		return 1;
-
-	PWSTR roaming_path = nullptr;
-	if (FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &roaming_path)))
-		return 1;
-
-	std::filesystem::path file_path(roaming_path);
-	CoTaskMemFree(roaming_path);
-	file_path /= L"slobs-client\\basic.ini";
-
-	std::ifstream file(file_path);
-	std::string line;
-	while (std::getline(file, line)) {
-		const size_t setting_position = line.find("ForceGPUAsRenderDevice");
-		if (setting_position == std::string::npos)
-			continue;
-
-		const size_t separator_position = line.find('=', setting_position);
-		if (separator_position != std::string::npos && line.substr(separator_position + 1) == "false")
-			return 0;
-		break;
-	}
-
-	return 1;
-}
-
 } // namespace
-
-// Retain the old export for DLL consumers. The NVIDIA driver normally reads
-// this value from the executable, which is now CEF's bootstrap launcher;
-// packaged GPU preference behavior still needs validation.
-extern "C" __declspec(dllexport) DWORD NvOptimusEnablement = InitialNvOptimusPreference();
 
 namespace osn::cef {
 

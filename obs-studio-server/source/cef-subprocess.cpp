@@ -256,24 +256,6 @@ std::string RenderInvocationArguments(int argc, const char *const argv[])
 	return result;
 }
 
-bool ContainsCefProcessSwitch(int argc, const wchar_t *const argv[])
-{
-	if (argc < 1 || !argv)
-		return false;
-
-	for (int index = 1; index < argc; ++index) {
-		const std::wstring_view argument = argv[index] ? argv[index] : L"";
-		if (IsSwitchTerminator(argument))
-			break;
-		const std::wstring_view switch_body = SwitchBody(argument);
-		if (IsSwitch(switch_body, std::string_view{"type"}) || IsSwitch(switch_body, std::string_view{"no-sandbox"})) {
-			return true;
-		}
-	}
-
-	return false;
-}
-
 std::filesystem::path BrowserChildPath(const std::filesystem::path &executable_path)
 {
 	return executable_path.parent_path() / L"core" / L"obs-browser" / L"obs-browser-child.dll";
