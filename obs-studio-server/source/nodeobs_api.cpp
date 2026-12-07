@@ -24,6 +24,10 @@
 #include <wayland-client.h>
 #include <cstring>
 #endif
+#if defined(OSN_ENABLE_GLIB)
+#include <glib.h>
+#include <thread>
+#endif
 #ifdef _WIN32
 #include <util/windows/dll-blocklist.h>
 #endif
@@ -148,6 +152,10 @@ std::string g_moduleDirectory = "";
 os_cpu_usage_info_t *cpuUsageInfo = nullptr;
 #if defined(OSN_ENABLE_WAYLAND)
 static wl_display *wlDisplay = nullptr;
+#endif
+#if defined(OSN_ENABLE_GLIB)
+static GMainLoop *glibMainLoop = nullptr;
+static std::thread glibMainThread;
 #endif
 #ifdef WIN32
 std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>> converter;
@@ -1097,6 +1105,15 @@ void OBS_API::OBS_API_initAPI(void *data, const int64_t id, const std::vector<ip
 
 	std::vector<char> userData = std::vector<char>(1024);
 	os_get_config_path(userData.data(), userData.capacity() - 1, "slobs-client/plugin_config");
+#if defined(OSN_ENABLE_GLIB)
+	if (!glibMainLoop) {
+		glibMainLoop = g_main_loop_new(nullptr, FALSE);
+		if (glibMainLoop) {
+			GMainLoop *loop = glibMainLoop;
+			glibMainThread = std::thread([loop] { g_main_loop_run(loop); });
+		}
+	}
+#endif
 #if defined(__linux__) || defined(__FreeBSD__)
 #if defined(OSN_ENABLE_WAYLAND)
 	const char *requestedPlatform = getenv("OSN_NIX_PLATFORM");
@@ -2203,6 +2220,15 @@ void OBS_API::destroyOBS_API(void)
 	if (wlDisplay) {
 		wl_display_disconnect(wlDisplay);
 		wlDisplay = nullptr;
+	}
+#endif
+#if defined(OSN_ENABLE_GLIB)
+	if (glibMainLoop) {
+		g_main_loop_quit(glibMainLoop);
+		if (glibMainThread.joinable())
+			glibMainThread.join();
+		g_main_loop_unref(glibMainLoop);
+		glibMainLoop = nullptr;
 	}
 #endif
 
