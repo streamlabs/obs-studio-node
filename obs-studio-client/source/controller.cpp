@@ -542,6 +542,7 @@ std::shared_ptr<ipc::client> Controller::connect(const std::string &uri)
 
 	std::shared_ptr<ipc::client> cl;
 	using std::chrono::high_resolution_clock;
+	const auto connect_started = high_resolution_clock::now();
 	while (!cl) {
 		try {
 			std::string path;
@@ -569,6 +570,10 @@ std::shared_ptr<ipc::client> Controller::connect(const std::string &uri)
 #endif
 		}
 
+#if defined(__linux__)
+		if (high_resolution_clock::now() - connect_started >= std::chrono::seconds(10))
+			break;
+#endif
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
 	}
 	if (!cl) {
