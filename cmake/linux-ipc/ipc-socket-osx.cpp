@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <chrono>
 
 namespace {
 
@@ -21,6 +22,32 @@ void close_fd(int &fd)
 	if (fd >= 0)
 		close(fd);
 	fd = -1;
+}
+
+
+constexpr char handshake_byte = 0x53;
+constexpr int handshake_timeout_ms = 1000;
+
+void clear_nonblocking(int fd)
+{
+	int flags = fcntl(fd, F_GETFL, 0);
+	if (flags >= 0)
+		fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+}
+
+int open_reply_writer(const std::string &path)
+{
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(handshake_timeout_ms);
+	for (;;) {
+		int fd = open(path.c_str(), O_WRONLY | O_NONBLOCK);
+		if (fd >= 0) {
+			clear_nonblocking(fd);
+			return fd;
+		}
+		if (errno != ENXIO || std::chrono::steady_clock::now() >= deadline)
+			return -1;
+		usleep(1000);
+	}
 }
 
 bool write_exact(int fd, const char *buffer, size_t buffer_length)
@@ -87,18 +114,36 @@ os::apple::socket_osx::socket_osx(os::open_only_t, const std::string name)
 	fd_write = open(name_req.c_str(), O_WRONLY | O_NONBLOCK);
 	if (fd_write < 0)
 		throw std::runtime_error("IPC server is not accepting requests");
+	clear_nonblocking(fd_write);
 
-	int flags = fcntl(fd_write, F_GETFL, 0);
-	if (flags >= 0)
-		fcntl(fd_write, F_SETFL, flags & ~O_NONBLOCK);
-
-	// The server opens its reply writer immediately after accepting the request
-	// writer, so this blocking open completes the bidirectional handshake.
-	fd_read_b = open(name_rep.c_str(), O_RDONLY);
+	// Open the reply reader without blocking, then wait briefly for the server's
+	// handshake byte. A blocking FIFO open could otherwise wait forever if the
+	// server exits after accepting the request writer but before opening replies.
+	fd_read_b = open(name_rep.c_str(), O_RDONLY | O_NONBLOCK);
 	if (fd_read_b < 0) {
 		close_fd(fd_write);
 		throw std::runtime_error("IPC server is not accepting replies");
 	}
+
+	struct pollfd handshake_pfd;
+	handshake_pfd.fd = fd_read_b;
+	handshake_pfd.events = POLLIN;
+	handshake_pfd.revents = 0;
+	int handshake_result;
+	do {
+		handshake_result = poll(&handshake_pfd, 1, handshake_timeout_ms);
+	} while (handshake_result < 0 && errno == EINTR);
+
+	char received_handshake = 0;
+	ssize_t handshake_size = handshake_result > 0 && (handshake_pfd.revents & POLLIN)
+		? ::read(fd_read_b, &received_handshake, 1)
+		: 0;
+	if (handshake_size != 1 || received_handshake != handshake_byte) {
+		close_fd(fd_read_b);
+		close_fd(fd_write);
+		throw std::runtime_error("IPC server did not complete the reply handshake");
+	}
+	clear_nonblocking(fd_read_b);
 
 	connected = true;
 }
@@ -132,8 +177,9 @@ uint32_t os::apple::socket_osx::read(char *buffer, size_t buffer_length, bool is
 		// connected. Open the reply writer while that client is still in its
 		// constructor, establishing a persistent bidirectional FIFO pair.
 		if (created && t == REQUEST && fd_write < 0) {
-			fd_write = open(name_rep.c_str(), O_WRONLY);
-			if (fd_write < 0) {
+			fd_write = open_reply_writer(name_rep);
+			if (fd_write < 0 || !write_exact(fd_write, &handshake_byte, 1)) {
+				close_fd(fd_write);
 				close_fd(fd_read_b);
 				connected = false;
 				return (uint32_t)os::error::Error;
