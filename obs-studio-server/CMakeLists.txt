@@ -845,8 +845,10 @@ if(BUILD_TESTING)
     set(_osn_server_test_dl_paths
         "$<TARGET_FILE_DIR:Catch2::Catch2>"
         "$<TARGET_FILE_DIR:Catch2::Catch2WithMain>"
-        "$<TARGET_FILE_DIR:libcurl>"
     )
+    if(TARGET libcurl)
+        list(APPEND _osn_server_test_dl_paths "$<TARGET_FILE_DIR:libcurl>")
+    endif()
 
     if(APPLE)
         list(APPEND _osn_server_test_dl_paths "${libobs_SOURCE_DIR}/OBS.app/Contents/Frameworks")
