@@ -883,18 +883,38 @@ void OBS_API::SetCrashHandlerPipe(const std::wstring &new_pipe)
 
 void writeCrashHandler(std::vector<char> buffer)
 {
+#if (defined(__linux__) || defined(__FreeBSD__)) && !defined(ENABLE_CRASHREPORT)
+	UNUSED_PARAMETER(buffer);
+#else
+#if defined(__linux__) || defined(__FreeBSD__)
+	int file_descriptor = open(crash_handler_pipe.c_str(), O_WRONLY | O_DSYNC | O_NONBLOCK);
+#else
 	int file_descriptor = open(crash_handler_pipe.c_str(), O_WRONLY | O_DSYNC);
+#endif
 	if (file_descriptor < 0) {
 		blog(LOG_DEBUG, "failed to open pipe %s ", crash_handler_pipe.c_str());
+#if defined(__linux__) || defined(__FreeBSD__)
+		file_descriptor = open("/tmp/slobs-crash-handler", O_WRONLY | O_DSYNC | O_NONBLOCK);
+#else
 		file_descriptor = open("/tmp/slobs-crash-handler", O_WRONLY | O_DSYNC);
+#endif
 		if (file_descriptor < 0) {
 			blog(LOG_DEBUG, "failed to open pipe /tmp/slobs-crash-handler ");
 			return;
 		}
 	}
 
+#if defined(__linux__) || defined(__FreeBSD__)
+	struct stat pipe_stat {};
+	if (fstat(file_descriptor, &pipe_stat) != 0 || !S_ISFIFO(pipe_stat.st_mode) || pipe_stat.st_uid != getuid()) {
+		close(file_descriptor);
+		blog(LOG_WARNING, "Refusing to write crash-handler message to an unexpected pipe");
+		return;
+	}
+#endif
 	::write(file_descriptor, buffer.data(), buffer.size());
 	close(file_descriptor);
+#endif
 }
 #endif
 
