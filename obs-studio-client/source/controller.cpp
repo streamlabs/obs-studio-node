@@ -540,9 +540,10 @@ std::shared_ptr<ipc::client> Controller::host(const std::string &uri)
 				spawn_env_strings.emplace_back(*env_entry);
 		}
 
-		std::string library_path = "LD_LIBRARY_PATH=" + lib_dir;
+		std::string library_path = "LD_LIBRARY_PATH=";
 		if (current_library_path && *current_library_path)
-			library_path += ":" + std::string(current_library_path);
+			library_path += std::string(current_library_path) + ":";
+		library_path += lib_dir;
 		spawn_env_strings.push_back(library_path);
 
 		spawn_env_ptrs.reserve(spawn_env_strings.size() + 1);
