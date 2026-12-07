@@ -57,9 +57,13 @@ std::wstring utfWorkingDir = L"";
 #endif
 #include <iostream>
 #include <spawn.h>
-#if defined(__linux__) || defined(__FreeBSD__)
+#if defined(__linux__)
+#include <cerrno>
 #include <filesystem>
 #include <fstream>
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 extern char **environ;
 #endif
@@ -331,6 +335,85 @@ Controller::Controller() {}
 
 Controller::~Controller() {}
 
+#if defined(__linux__)
+static uint64_t stable_path_hash(const std::string &value)
+{
+	uint64_t hash = 14695981039346656037ull;
+	for (unsigned char c : value) {
+		hash ^= c;
+		hash *= 1099511628211ull;
+	}
+	return hash;
+}
+
+static std::string server_pid_path(const std::string &uri)
+{
+	return "/tmp/obs-studio-node-" + std::to_string((unsigned long long)getuid()) + "-" + std::to_string(stable_path_hash(uri)) + ".pid";
+}
+
+static std::string canonical_process_path(const std::filesystem::path &path)
+{
+	std::error_code ec;
+	const auto canonical = std::filesystem::weakly_canonical(path, ec);
+	return ec ? path.string() : canonical.string();
+}
+
+static bool is_expected_server_process(uint64_t pid)
+{
+	if (!pid)
+		return false;
+	std::error_code ec;
+	const auto exe = std::filesystem::read_symlink("/proc/" + std::to_string(pid) + "/exe", ec);
+	if (ec)
+		return false;
+	return canonical_process_path(exe) == canonical_process_path(serverBinaryPath);
+}
+
+static void terminate_stale_server_posix(const std::string &uri)
+{
+	std::ifstream pid_file(server_pid_path(uri));
+	uint64_t pid = 0;
+	if (!(pid_file >> pid) || !is_expected_server_process(pid))
+		return;
+
+	::kill((pid_t)pid, SIGKILL);
+	for (int i = 0; i < 50; ++i) {
+		if (::kill((pid_t)pid, 0) != 0 && errno == ESRCH)
+			break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	}
+}
+
+static void write_server_pid_file(const std::string &uri, uint64_t pid)
+{
+	const std::string path = server_pid_path(uri);
+	int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+	if (fd < 0)
+		return;
+	const std::string contents = std::to_string(pid) + "\n";
+	(void)::write(fd, contents.data(), contents.size());
+	close(fd);
+}
+
+static bool spawned_process_exited(ipc::ProcessInfo &procId)
+{
+	if (!procId.id)
+		return false;
+	int status = 0;
+	const pid_t result = waitpid((pid_t)procId.id, &status, WNOHANG);
+	if (result == (pid_t)procId.id) {
+		if (WIFEXITED(status))
+			procId.exit_code = WEXITSTATUS(status);
+		else if (WIFSIGNALED(status))
+			procId.exit_code = 128 + WTERMSIG(status);
+		else
+			procId.exit_code = ProcessInfo::ExitCode::OTHER_ERROR;
+		return true;
+	}
+	return false;
+}
+#endif
+
 std::shared_ptr<ipc::client> Controller::host(const std::string &uri)
 {
 	if (m_isServer)
@@ -389,19 +472,8 @@ std::shared_ptr<ipc::client> Controller::host(const std::string &uri)
 			}
 		}
 	}
-#else
-	for (const auto &entry : std::filesystem::directory_iterator("/proc")) {
-		if (!entry.is_directory())
-			continue;
-		const std::string pid_name = entry.path().filename().string();
-		if (pid_name.find_first_not_of("0123456789") != std::string::npos)
-			continue;
-		std::ifstream comm(entry.path() / "comm");
-		std::string name;
-		std::getline(comm, name);
-		if (name == "obs64")
-			kill(std::stoul(pid_name), SIGKILL);
-	}
+#elif defined(__linux__)
+	terminate_stale_server_posix(uri);
 #endif
 
 	pid_t pid;
@@ -412,6 +484,10 @@ std::shared_ptr<ipc::client> Controller::host(const std::string &uri)
 		std::cerr << "Could not spawn the server at " << serverBinaryPath.c_str() << " with error code: " << ret << std::endl;
 		return nullptr;
 	}
+#if defined(__linux__)
+	procId = ProcessInfo((uint64_t)pid, (uint64_t)pid);
+	write_server_pid_file(uri, (uint64_t)pid);
+#endif
 	// Connect
 	std::shared_ptr<ipc::client> cl = connect(uri);
 	if (!cl) { // Assume the server broke or was not allowed to run.
@@ -459,6 +535,9 @@ std::shared_ptr<ipc::client> Controller::connect(const std::string &uri)
 			if (!is_process_alive(procId)) {
 				break;
 			}
+#elif defined(__linux__)
+			if (spawned_process_exited(procId))
+				break;
 #endif
 		}
 
