@@ -17,6 +17,7 @@
 ******************************************************************************/
 
 #include <chrono>
+#include <csignal>
 #include <inttypes.h>
 #include <iostream>
 #include <ipc-class.hpp>
@@ -104,6 +105,15 @@ struct ServerData {
 	std::chrono::high_resolution_clock::time_point last_connect, last_disconnect;
 	size_t count_connected = 0;
 };
+
+#if defined(__linux__) || defined(__FreeBSD__)
+static volatile std::sig_atomic_t shutdown_signal_received = 0;
+
+void handleShutdownSignal(int)
+{
+	shutdown_signal_received = 1;
+}
+#endif
 
 bool ServerConnectHandler(void *data, int64_t)
 {
@@ -332,8 +342,18 @@ int main(int argc, char *argv[])
 	g_util_osx->runApplication();
 #endif
 #if defined(WIN32) || defined(__linux__) || defined(__FreeBSD__)
+#if defined(__linux__) || defined(__FreeBSD__)
+	std::signal(SIGTERM, handleShutdownSignal);
+	std::signal(SIGINT, handleShutdownSignal);
+#endif
 	bool waitBeforeClosing = false;
 	while (!doShutdown) {
+#if defined(__linux__) || defined(__FreeBSD__)
+		if (shutdown_signal_received) {
+			blog(LOG_INFO, "Received termination signal, shutting down");
+			break;
+		}
+#endif
 #ifdef WIN32
 		OBS_API::PublishOutputState();
 #endif
