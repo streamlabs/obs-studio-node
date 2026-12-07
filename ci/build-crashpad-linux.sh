@@ -11,8 +11,8 @@ set -euo pipefail
 #   workdir    = $HOME/crashpad-linux-build
 #   output-dir = $HOME/crashpad-linux-install
 
-WORKDIR="${1:-$HOME/crashpad-linux-build}"
-OUTDIR="${2:-$HOME/crashpad-linux-install}"
+WORKDIR="$(realpath -m "${1:-$HOME/crashpad-linux-build}")"
+OUTDIR="$(realpath -m "${2:-$HOME/crashpad-linux-install}")"
 CRASHPAD_REV="50344e322c3f0e077c87607178237b7c9c233154"
 MINI_CHROMIUM_REV="97b2155adfa2af55d403454a3da24cf1991ed879"
 LSS_REV="9719c1e1e676814c456b55f5f070eabad6709d31"
