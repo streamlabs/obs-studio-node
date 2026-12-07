@@ -246,7 +246,7 @@ target_include_directories(
     obs_studio_client
     PUBLIC
         "${CMAKE_SOURCE_DIR}/source/"
-        "${CMAKE_SOURCE_DIR}/lib-streamlabs-ipc/include"
+        "${OSN_IPC_INCLUDE_DIR}"
         ${PROJECT_INCLUDE_PATHS}
 )
 

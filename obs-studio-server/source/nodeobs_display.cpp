@@ -19,12 +19,16 @@
 #include "nodeobs_display.h"
 #include <iostream>
 #include <map>
+#include <mutex>
 #include <string>
 #include "nodeobs_api.h"
 
 #include <graphics/matrix4.h>
 #include <graphics/vec4.h>
 #include <util/platform.h>
+#if defined(__linux__) || defined(__FreeBSD__)
+#include <X11/Xlib.h>
+#endif
 
 #define HANDLE_RADIUS 5.0f
 #define HANDLE_DIAMETER 10.0f
@@ -272,6 +276,10 @@ OBS::Display::Display()
 	DisplayWndClass();
 #elif defined(__APPLE__)
 #elif defined(__linux__) || defined(__FreeBSD__)
+	if (m_xDisplay && m_ourWindow) {
+		XMoveResizeWindow(m_xDisplay, m_ourWindow, (int)m_position.first, (int)m_position.second, m_gsInitData.cx, m_gsInitData.cy);
+		XFlush(m_xDisplay);
+	}
 #endif
 
 	m_gsInitData.format = GS_BGRA;
@@ -508,6 +516,37 @@ OBS::Display::Display(uint64_t windowHandle, enum obs_video_rendering_mode mode,
 	UINT dpi = GetDpiForWindow(m_ourWindow);
 	blog(LOG_INFO, "[DISPLAY_SCALE] OBS::Display::Display() dpiAwareness: %d; dpi: %u; display: %p", (int)dpiAwareness, dpi, this);
 
+#elif defined(__linux__) || defined(__FreeBSD__)
+	static std::once_flag x11_threads_once;
+	std::call_once(x11_threads_once, [] { XInitThreads(); });
+
+	m_xDisplay = XOpenDisplay(nullptr);
+	if (!m_xDisplay)
+		throw std::runtime_error("unable to open the X11 display");
+
+	m_parentWindow = (Window)windowHandle;
+	XWindowAttributes parent_attrs{};
+	if (!XGetWindowAttributes(m_xDisplay, m_parentWindow, &parent_attrs)) {
+		XCloseDisplay(m_xDisplay);
+		m_xDisplay = nullptr;
+		throw std::runtime_error("invalid X11 parent window");
+	}
+
+	if (m_gsInitData.cx == 0)
+		m_gsInitData.cx = parent_attrs.width > 0 ? (uint32_t)parent_attrs.width : 1;
+	if (m_gsInitData.cy == 0)
+		m_gsInitData.cy = parent_attrs.height > 0 ? (uint32_t)parent_attrs.height : 1;
+
+	m_ourWindow = XCreateSimpleWindow(m_xDisplay, m_parentWindow, 0, 0, m_gsInitData.cx, m_gsInitData.cy, 0, 0, 0);
+	if (!m_ourWindow) {
+		XCloseDisplay(m_xDisplay);
+		m_xDisplay = nullptr;
+		throw std::runtime_error("unable to create the X11 display window");
+	}
+	XMapWindow(m_xDisplay, m_ourWindow);
+	XSync(m_xDisplay, False);
+	m_gsInitData.window.id = (uint32_t)m_ourWindow;
+	m_gsInitData.window.display = m_xDisplay;
 #endif
 	{
 		std::lock_guard lock(m_displayMtx);
@@ -599,6 +638,14 @@ OBS::Display::~Display()
 	if (!answer.m_success) {
 		std::cerr << "OBS::Display::~Display: " << answer.m_errorMessage << std::endl;
 	}
+#elif defined(__linux__) || defined(__FreeBSD__)
+	if (m_xDisplay) {
+		if (m_ourWindow)
+			XDestroyWindow(m_xDisplay, m_ourWindow);
+		XCloseDisplay(m_xDisplay);
+		m_xDisplay = nullptr;
+		m_ourWindow = 0;
+	}
 #endif
 }
 
@@ -635,6 +682,13 @@ void OBS::Display::SetPosition(uint32_t x, uint32_t y)
 	HWND insertAfter = (m_renderAtBottom) ? HWND_BOTTOM : NULL;
 	SetWindowPos(m_ourWindow, insertAfter, m_position.first, m_position.second, m_gsInitData.cx, m_gsInitData.cy,
 		     SWP_NOCOPYBITS | SWP_NOSIZE | SWP_NOACTIVATE);
+#elif defined(__linux__) || defined(__FreeBSD__)
+	m_position.first = x;
+	m_position.second = y;
+	if (m_xDisplay && m_ourWindow) {
+		XMoveWindow(m_xDisplay, m_ourWindow, (int)x, (int)y);
+		XFlush(m_xDisplay);
+	}
 #endif
 }
 
@@ -660,7 +714,7 @@ bool isNewerThanWindows7()
 
 void OBS::Display::setSizeCall(int step)
 {
-	BOOL ret = true;
+	bool ret = true;
 
 #if defined(_WIN32)
 	int use_x, use_y;
@@ -706,6 +760,10 @@ void OBS::Display::setSizeCall(int step)
 	}
 #elif defined(__APPLE__)
 #elif defined(__linux__) || defined(__FreeBSD__)
+	if (m_xDisplay && m_ourWindow) {
+		XMoveResizeWindow(m_xDisplay, m_ourWindow, (int)m_position.first, (int)m_position.second, m_gsInitData.cx, m_gsInitData.cy);
+		XFlush(m_xDisplay);
+	}
 #endif
 
 	if (step >= 0 && ret) {
@@ -737,6 +795,15 @@ void OBS::Display::SetSize(uint32_t width, uint32_t height)
 	obs_display_resize(m_display, m_gsInitData.cx, m_gsInitData.cy);
 
 	// Store new size.
+	UpdatePreviewArea();
+#elif defined(__linux__) || defined(__FreeBSD__)
+	m_gsInitData.cx = width;
+	m_gsInitData.cy = height;
+	if (m_xDisplay && m_ourWindow) {
+		XResizeWindow(m_xDisplay, m_ourWindow, width, height);
+		XFlush(m_xDisplay);
+	}
+	obs_display_resize(m_display, m_gsInitData.cx, m_gsInitData.cy);
 	UpdatePreviewArea();
 #endif
 }

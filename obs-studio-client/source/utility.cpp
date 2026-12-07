@@ -73,6 +73,22 @@ void utility::SetThreadName(const char *threadName)
 {
 	utility::SetThreadName(GetCurrentThreadId(), threadName);
 }
+#else
+#include <pthread.h>
+void utility::SetThreadName(std::thread *pthread, const char *threadName)
+{
+	if (pthread && pthread->joinable()) {
+		std::string name(threadName ? threadName : "");
+		name.resize(std::min<size_t>(name.size(), 15));
+		pthread_setname_np(pthread->native_handle(), name.c_str());
+	}
+}
+void utility::SetThreadName(const char *threadName)
+{
+	std::string name(threadName ? threadName : "");
+	name.resize(std::min<size_t>(name.size(), 15));
+	pthread_setname_np(pthread_self(), name.c_str());
+}
 #endif
 
 #if (defined _WIN32) || (defined _WIN64) // Windows

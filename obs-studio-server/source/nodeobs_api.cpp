@@ -17,11 +17,19 @@
 ******************************************************************************/
 
 #include "nodeobs_api.h"
+#if defined(__linux__) || defined(__FreeBSD__)
+#include <obs-nix-platform.h>
+#endif
 #ifdef _WIN32
 #include <util/windows/dll-blocklist.h>
 #endif
 #include <atomic>
 #include <mutex>
+#if defined(__linux__) || defined(__FreeBSD__)
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/syscall.h>
+#endif
 #include "osn-source.hpp"
 #include "osn-scene.hpp"
 #include "osn-sceneitem.hpp"
@@ -105,6 +113,11 @@
 #include "shared.hpp"
 
 #include <fstream>
+
+#if defined(__linux__) || defined(__FreeBSD__)
+#include <X11/Xlib.h>
+#include <X11/extensions/Xrandr.h>
+#endif
 
 #define BUFFSIZE 512
 #define CONNECTING_STATE 0
@@ -525,11 +538,12 @@ static void node_obs_log(int log_level, const char *msg, va_list args, void *par
 
 #ifdef WIN32
 	std::string thread_id = std::to_string(GetCurrentThreadId());
-#else
-	// Not sure it is the best way for macOS.
+#elif defined(__APPLE__)
 	uint64_t tid;
 	pthread_threadid_np(NULL, &tid);
 	std::string thread_id = std::to_string(tid);
+#else
+	std::string thread_id = std::to_string((uint64_t)syscall(SYS_gettid));
 #endif
 
 	std::array<char, 160> timebuf{};
@@ -926,7 +940,13 @@ void addModulePaths()
 	obs_add_module_path(std::string(g_moduleDirectory + "/PlugIns/%module%.plugin/Contents/MacOS/").c_str(),
 			    std::string(g_moduleDirectory + "/PlugIns/%module%.plugin/Contents/Resources/").c_str());
 #else
-
+	// Linux installs obs64 into bin/, while libobs plugins and data live in
+	// the package root. The second path keeps per-module data layout compatible
+	// with upstream OBS Linux plugins.
+	obs_add_module_path(std::string(g_moduleDirectory + "/../obs-plugins/64bit").c_str(),
+			    std::string(g_moduleDirectory + "/../data/obs-plugins/%module%").c_str());
+	obs_add_module_path(std::string(g_moduleDirectory + "/../obs-plugins").c_str(),
+			    std::string(g_moduleDirectory + "/../data/obs-plugins/%module%").c_str());
 #endif
 }
 
@@ -1045,13 +1065,20 @@ void OBS_API::OBS_API_initAPI(void *data, const int64_t id, const std::vector<ip
 		func();
 	}
 #endif
+	#if defined(__linux__) || defined(__FreeBSD__)
+	obs_add_data_path((g_moduleDirectory + "/../data/libobs/").c_str());
+#else
 	obs_add_data_path((g_moduleDirectory + "/data/libobs/").c_str());
+#endif
 	slobs_plugin = appdata.substr(0, appdata.size() - strlen("/slobs-client"));
 	slobs_plugin.append("/slobs-plugins");
 	obs_add_data_path((slobs_plugin + "/data/").c_str());
 
 	std::vector<char> userData = std::vector<char>(1024);
 	os_get_config_path(userData.data(), userData.capacity() - 1, "slobs-client/plugin_config");
+#if defined(__linux__) || defined(__FreeBSD__)
+	obs_set_nix_platform(OBS_NIX_PLATFORM_X11_EGL);
+#endif
 	if (!obs_startup(locale.c_str(), userData.data(), NULL)) {
 		// TODO: We should return an error code if obs fails to initialize.
 		// This was added as a temporary measure to detect what could be happening in some
@@ -2347,8 +2374,26 @@ std::vector<std::pair<uint32_t, uint32_t>> OBS_API::availableResolutions(void)
 	std::vector<std::pair<uint32_t, uint32_t>> resolutions;
 #ifdef WIN32
 	EnumDisplayMonitors(NULL, NULL, MonitorEnumProc, reinterpret_cast<LPARAM>(&resolutions));
-#else
+#elif defined(__APPLE__)
 	resolutions = g_util_osx->getAvailableScreenResolutions();
+#else
+	if (::Display *display = XOpenDisplay(nullptr)) {
+		const int screen = DefaultScreen(display);
+		if (XRRScreenResources *resources = XRRGetScreenResourcesCurrent(display, RootWindow(display, screen))) {
+			for (int i = 0; i < resources->nmode; ++i) {
+				const XRRModeInfo &mode = resources->modes[i];
+				const std::pair<uint32_t, uint32_t> resolution(mode.width, mode.height);
+				if (std::find(resolutions.begin(), resolutions.end(), resolution) == resolutions.end())
+					resolutions.push_back(resolution);
+			}
+			XRRFreeScreenResources(resources);
+		}
+		if (resolutions.empty())
+			resolutions.emplace_back((uint32_t)DisplayWidth(display, screen), (uint32_t)DisplayHeight(display, screen));
+		XCloseDisplay(display);
+	}
+	if (resolutions.empty())
+		resolutions.emplace_back(1920, 1080);
 #endif
 	return resolutions;
 }

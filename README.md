@@ -1,6 +1,6 @@
 # libobs via node bindings
 This library intends to provide bindings to obs-studio's internal library, named libobs accordingly, for the purpose of using it from a node runtime.
-Currently, only Windows and MacOS are supported.
+Windows, macOS, and Linux (X11) are supported.
 
 # Building
 
@@ -52,6 +52,29 @@ cmake .. -DCMAKE_INSTALL_PREFIX=/Users/<you>/streamlabs/desktop/node_modules/obs
 cmake --build . --target install --config RelWithDebInfo
 ```
 Note, the only gotcha is that if you later run `yarn package:mac-arm64` command in the desktop folder instead, then you should remove *OSN.app* from the `CMAKE_INSTALL_PREFIX` path. This is because the electron-builder scripts will throw an error this is not a fully formed app bundle during codesign.
+
+### Linux
+
+Linux builds use the system C++ toolchain, CMake, X11/XRandR development headers, and a libobs development package built from Streamlabs' OBS fork. Stock upstream libobs packages do not provide the Streamlabs-specific APIs used by this project, so they are only useful for compile checks and cannot produce a working `obs64` executable.
+
+Install the basic build dependencies on Debian/Ubuntu with:
+
+```
+sudo apt-get install build-essential cmake ninja-build pkg-config libcurl4-openssl-dev libx11-dev libxrandr-dev
+```
+
+Configure with a `LibObsConfig.cmake` package that points at the Streamlabs libobs build:
+
+```
+yarn install
+git submodule update --init --recursive
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_INSTALL_PREFIX=/path/to/install \
+  -DCMAKE_PREFIX_PATH=/path/to/libobs/cmake
+cmake --build build --target install
+```
+
+Linux rendering currently embeds through X11/XWayland (`OBS_NIX_PLATFORM_X11_EGL`). Linux display capture, audio, and camera sources are provided by the corresponding OBS Linux plugins (PipeWire/PulseAudio/V4L2) when those plugins are present in the libobs package. Crashpad is optional and disabled by default on Linux because Streamlabs does not publish a Linux Crashpad artifact.
 
 ### Custom OBS Build
 By default, we download a pre-built version of libobs if none is specified. However, this pre-built version may not be what you want to use or maybe you're testing a new obs feature.

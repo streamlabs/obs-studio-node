@@ -214,11 +214,13 @@ int main(int argc, char *argv[])
 #endif
 	std::string socketPath = "";
 	std::string receivedVersion = "";
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__)
 	socketPath = "/tmp/";
+#endif
+#ifdef __APPLE__
 	if (argc != 4) {
 #else
-	if (argc != 3) {
+	if (argc != 3 && argc != 4) {
 #endif
 		std::cerr << "Version mismatch. Expected <socketpath> <version> params" << std::endl;
 		std::cerr << "argc: " << argc << std::endl;
@@ -329,7 +331,7 @@ int main(int argc, char *argv[])
 	// receives a stop or terminate event
 	g_util_osx->runApplication();
 #endif
-#ifdef WIN32
+#if defined(WIN32) || defined(__linux__) || defined(__FreeBSD__)
 	bool waitBeforeClosing = false;
 	while (!doShutdown) {
 		OBS_API::PublishOutputState();

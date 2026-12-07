@@ -18,11 +18,12 @@
 
 #include "shared.hpp"
 
-#ifdef WIN32
+#if defined(WIN32)
 std::queue<std::function<void(Napi::Object)>> *initializerFunctions = new std::queue<std::function<void(Napi::Object)>>;
+#else
+std::queue<std::function<void(Napi::Object)>> *initializerFunctions = nullptr;
 #endif
 #ifdef __APPLE__
-std::queue<std::function<void(Napi::Object)>> *initializerFunctions = nullptr;
 UtilInt *g_util_osx;
 #endif
 
@@ -67,14 +68,13 @@ void release_semaphore(HANDLE sem)
 sem_t *create_semaphore(const char *name)
 {
 	sem_unlink(name);
-	remove(name);
 	return sem_open(name, O_CREAT | O_EXCL, 0644, 1);
 }
 
 void remove_semaphore(sem_t *sem, const char *name)
 {
 	sem_close(sem);
-	remove(name);
+	sem_unlink(name);
 }
 
 void wait_semaphore(sem_t *sem)

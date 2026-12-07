@@ -52,9 +52,15 @@ std::wstring utfWorkingDir = L"";
 #include <windows.h>
 #else
 #include <signal.h>
+#ifdef __APPLE__
 #include <libproc.h>
+#endif
 #include <iostream>
 #include <spawn.h>
+#if defined(__linux__) || defined(__FreeBSD__)
+#include <filesystem>
+#include <fstream>
+#endif
 extern char **environ;
 #endif
 
@@ -368,6 +374,7 @@ std::shared_ptr<ipc::client> Controller::host(const std::string &uri)
 		return nullptr;
 	}
 #else
+#ifdef __APPLE__
 	g_util_osx->setServerWorkingDirectoryPath(workingDirectory);
 	pid_t pids[2048];
 	int bytes = proc_listpids(PROC_ALL_PIDS, 0, pids, sizeof(pids));
@@ -382,6 +389,20 @@ std::shared_ptr<ipc::client> Controller::host(const std::string &uri)
 			}
 		}
 	}
+#else
+	for (const auto &entry : std::filesystem::directory_iterator("/proc")) {
+		if (!entry.is_directory())
+			continue;
+		const std::string pid_name = entry.path().filename().string();
+		if (pid_name.find_first_not_of("0123456789") != std::string::npos)
+			continue;
+		std::ifstream comm(entry.path() / "comm");
+		std::string name;
+		std::getline(comm, name);
+		if (name == "obs64")
+			kill(std::stoul(pid_name), SIGKILL);
+	}
+#endif
 
 	pid_t pid;
 	std::vector<const char *> argv = {"obs64", uri.c_str(), version.c_str(), serverBinaryPath.c_str(), nullptr};
