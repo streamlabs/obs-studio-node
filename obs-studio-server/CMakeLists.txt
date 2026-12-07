@@ -103,20 +103,20 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             message(FATAL_ERROR "Linux Crashpad artifact is missing ${crashpad_SOURCE_DIR}/${required_file}")
         endif()
     endforeach()
-    set(crashpad_BUILD_BYPRODUCTS
-        "<SOURCE_DIR>/lib/${CMAKE_STATIC_LIBRARY_PREFIX}base${CMAKE_STATIC_LIBRARY_SUFFIX}"
-        "<SOURCE_DIR>/lib/${CMAKE_STATIC_LIBRARY_PREFIX}util${CMAKE_STATIC_LIBRARY_SUFFIX}"
-        "<SOURCE_DIR>/lib/${CMAKE_STATIC_LIBRARY_PREFIX}common${CMAKE_STATIC_LIBRARY_SUFFIX}"
-        "<SOURCE_DIR>/lib/${CMAKE_STATIC_LIBRARY_PREFIX}client${CMAKE_STATIC_LIBRARY_SUFFIX}"
-        "<SOURCE_DIR>/bin/crashpad_database_util${CMAKE_EXECUTABLE_SUFFIX}"
-        "<SOURCE_DIR>/bin/crashpad_handler${CMAKE_EXECUTABLE_SUFFIX}"
-        "<SOURCE_DIR>/bin/crashpad_http_upload${CMAKE_EXECUTABLE_SUFFIX}"
-    )
+    # Linux uses an already prepared artifact tree. Do not mark those input
+    # files as build byproducts: Ninja would delete them during `ninja clean`
+    # even though this project cannot regenerate them.
+    set(crashpad_BUILD_BYPRODUCTS "")
     # Crashpad's static libraries have cyclic dependencies on Linux. Let GNU ld
     # rescan them as a group instead of relying on a fragile archive order.
     set(crashpad_TARGET_LINK_LIBRARIES
         "$<LINK_GROUP:RESCAN,crashpad_client,crashpad_common,crashpad_util,crashpad_base>"
     )
+endif()
+
+set(crashpad_build_byproducts_arg)
+if(crashpad_BUILD_BYPRODUCTS)
+    set(crashpad_build_byproducts_arg BUILD_BYPRODUCTS ${crashpad_BUILD_BYPRODUCTS})
 endif()
 
 ExternalProject_Add(
@@ -126,8 +126,7 @@ ExternalProject_Add(
     INSTALL_COMMAND ""
     BUILD_COMMAND ""
     CONFIGURE_COMMAND ""
-    BUILD_BYPRODUCTS
-        ${crashpad_BUILD_BYPRODUCTS}
+    ${crashpad_build_byproducts_arg}
 )
 
 # Our crashpad artifacts assume a particular format
