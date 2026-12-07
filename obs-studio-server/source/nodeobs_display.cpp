@@ -41,6 +41,15 @@ static const uint32_t grayPaddingArea = 10ul;
 std::mutex OBS::Display::m_displayMtx;
 bool OBS::Display::m_dayTheme = false;
 
+
+static std::string display_resource_path(const char *fileName)
+{
+	std::string path = g_moduleDirectory + "/resources/" + fileName;
+	if (os_file_exists(path.c_str()))
+		return path;
+	return g_moduleDirectory + "/bin/resources/" + fileName;
+}
+
 static void RecalculateApectRatioConstrainedSize(uint32_t origW, uint32_t origH, uint32_t sourceW, uint32_t sourceH, int32_t &outX, int32_t &outY,
 						 uint32_t &outW, uint32_t &outH)
 {
@@ -448,17 +457,17 @@ OBS::Display::Display()
 		// Text
 		m_textVertices = new GS::VertexBuffer(65535);
 		m_textEffect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
-		m_textTexture = gs_texture_create_from_file((g_moduleDirectory + "/resources/roboto.png").c_str());
+		m_textTexture = gs_texture_create_from_file(display_resource_path("roboto.png").c_str());
 		if (!m_textTexture) {
 			throw std::runtime_error("couldn't load roboto font");
 		}
 
 		// Overflow
-		m_overflowNightTexture = gs_texture_create_from_file((g_moduleDirectory + "/resources/overflow-night-mode.png").c_str());
+		m_overflowNightTexture = gs_texture_create_from_file(display_resource_path("overflow-night-mode.png").c_str());
 		if (!m_overflowNightTexture) {
 			throw std::runtime_error("couldn't load the night pattern overflow texture");
 		}
-		m_overflowDayTexture = gs_texture_create_from_file((g_moduleDirectory + "/resources/overflow-day-mode.png").c_str());
+		m_overflowDayTexture = gs_texture_create_from_file(display_resource_path("overflow-day-mode.png").c_str());
 		if (!m_overflowDayTexture) {
 			throw std::runtime_error("couldn't load the day pattern overflow texture");
 		}
