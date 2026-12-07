@@ -285,6 +285,8 @@ if(UNIX AND NOT APPLE)
   # Linux; otherwise reply headers can be misaligned and crash deserialization.
   configure_file("${CMAKE_SOURCE_DIR}/cmake/linux-ipc/ipc-socket-osx.cpp"
                  "${OSN_IPC_LINUX_SOURCE}/source/apple/ipc-socket-osx.cpp" COPYONLY)
+  configure_file("${CMAKE_SOURCE_DIR}/cmake/linux-ipc/ipc-server-instance-osx.cpp"
+                 "${OSN_IPC_LINUX_SOURCE}/source/apple/ipc-server-instance-osx.cpp" COPYONLY)
   file(READ "${OSN_IPC_LINUX_SOURCE}/CMakeLists.txt" osn_ipc_cmake)
   string(REPLACE "ELSEIF(APPLE)" "ELSEIF(APPLE OR UNIX)" osn_ipc_cmake "${osn_ipc_cmake}")
   file(WRITE "${OSN_IPC_LINUX_SOURCE}/CMakeLists.txt" "${osn_ipc_cmake}")
