@@ -42,44 +42,18 @@
 #endif
 
 #if defined(__linux__)
-#include <dirent.h>
-#include <fcntl.h>
-#include <linux/videodev2.h>
-#include <sys/ioctl.h>
+#include <cstdlib>
 #include <unistd.h>
 #endif
 enum VcamInstalledStatus : uint8_t { NotInstalled = 0, LegacyInstalled = 1, Installed = 2 };
 
 #if defined(__linux__)
-static bool linuxHasV4L2OutputDevice()
+static bool linuxHasVirtualCameraPlugin()
 {
-	DIR *devDir = opendir("/dev");
-	if (!devDir)
-		return false;
+	if (access("/sys/module/v4l2loopback", F_OK) == 0)
+		return true;
 
-	bool found = false;
-	while (dirent *entry = readdir(devDir)) {
-		if (std::string(entry->d_name).rfind("video", 0) != 0)
-			continue;
-
-		const std::string devicePath = std::string("/dev/") + entry->d_name;
-		const int fd = open(devicePath.c_str(), O_RDWR | O_NONBLOCK);
-		if (fd < 0)
-			continue;
-
-		v4l2_capability capability = {};
-		if (ioctl(fd, VIDIOC_QUERYCAP, &capability) == 0) {
-			const uint32_t deviceCaps = (capability.capabilities & V4L2_CAP_DEVICE_CAPS) ? capability.device_caps : capability.capabilities;
-			found = (deviceCaps & V4L2_CAP_VIDEO_OUTPUT) != 0;
-		}
-		close(fd);
-
-		if (found)
-			break;
-	}
-
-	closedir(devDir);
-	return found;
+	return system("PATH=\"$PATH:/sbin\" modinfo v4l2loopback >/dev/null 2>&1") == 0;
 }
 #endif
 
@@ -581,7 +555,7 @@ Napi::Value service::OBS_service_isVirtualCamPluginInstalled(const Napi::Callbac
 	bool isInstalled = g_util_osx->isPluginInstalled();
 	return Napi::Number::New(info.Env(), isInstalled ? VcamInstalledStatus::Installed : VcamInstalledStatus::NotInstalled);
 #elif defined(__linux__)
-	return Napi::Number::New(info.Env(), linuxHasV4L2OutputDevice() ? VcamInstalledStatus::Installed : VcamInstalledStatus::NotInstalled);
+	return Napi::Number::New(info.Env(), linuxHasVirtualCameraPlugin() ? VcamInstalledStatus::Installed : VcamInstalledStatus::NotInstalled);
 #else
 	return info.Env().Undefined();
 #endif
