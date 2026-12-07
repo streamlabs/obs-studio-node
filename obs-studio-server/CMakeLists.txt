@@ -238,8 +238,16 @@ endif()
 
 if(OSN_USE_SYSTEM_LIBOBS)
     # Streamlabs dependency archives historically use LibObsConfig.cmake,
-    # while OBS's own Linux CMake install exports libobsConfig.cmake.
-    find_package(libobs CONFIG QUIET)
+    # while OBS's own Linux CMake install exports libobsConfig.cmake. Search
+    # caller-provided prefixes before system paths so a distro libobs cannot
+    # shadow an explicitly selected Streamlabs libobs package.
+    find_package(libobs CONFIG QUIET NO_DEFAULT_PATH)
+    if(NOT TARGET OBS::libobs)
+        find_package(LibObs CONFIG QUIET NO_DEFAULT_PATH)
+    endif()
+    if(NOT TARGET OBS::libobs)
+        find_package(libobs CONFIG QUIET)
+    endif()
     if(NOT TARGET OBS::libobs)
         find_package(LibObs CONFIG REQUIRED)
     endif()
