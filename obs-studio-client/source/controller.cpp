@@ -507,7 +507,23 @@ std::shared_ptr<ipc::client> Controller::host(const std::string &uri)
 	pid_t pid;
 	std::vector<const char *> argv = {"obs64", uri.c_str(), version.c_str(), serverBinaryPath.c_str(), nullptr};
 
-	int ret = posix_spawnp(&pid, serverBinaryPath.c_str(), NULL, NULL, const_cast<char *const *>(argv.data()), environ);
+	posix_spawn_file_actions_t file_actions;
+	posix_spawn_file_actions_t *file_actions_ptr = nullptr;
+#if defined(__linux__)
+	// A spawned server must never inherit closed standard descriptors. Otherwise
+	// later FIFO or log-file opens can reuse fd 0/1/2, causing stdout/stderr or
+	// library file IO to corrupt the IPC stream.
+	posix_spawn_file_actions_init(&file_actions);
+	posix_spawn_file_actions_addopen(&file_actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+	posix_spawn_file_actions_addopen(&file_actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+	posix_spawn_file_actions_addopen(&file_actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+	file_actions_ptr = &file_actions;
+#endif
+
+	int ret = posix_spawnp(&pid, serverBinaryPath.c_str(), file_actions_ptr, NULL, const_cast<char *const *>(argv.data()), environ);
+#if defined(__linux__)
+	posix_spawn_file_actions_destroy(&file_actions);
+#endif
 	if (ret != 0) {
 		std::cerr << "Could not spawn the server at " << serverBinaryPath.c_str() << " with error code: " << ret << std::endl;
 		return nullptr;
