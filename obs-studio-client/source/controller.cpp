@@ -520,7 +520,40 @@ std::shared_ptr<ipc::client> Controller::host(const std::string &uri)
 	file_actions_ptr = &file_actions;
 #endif
 
-	int ret = posix_spawnp(&pid, serverBinaryPath.c_str(), file_actions_ptr, NULL, const_cast<char *const *>(argv.data()), environ);
+	char *const *spawn_env = environ;
+#if defined(__linux__)
+	std::vector<std::string> spawn_env_strings;
+	std::vector<char *> spawn_env_ptrs;
+
+	// Helper executables such as obs-ffmpeg-mux are launched after obs64 starts.
+	// They do not have an install rpath in some libobs packages, so give the
+	// server process a library path its helper children can inherit.
+	const std::filesystem::path bundled_lib_dir = std::filesystem::path(serverBinaryPath).parent_path().parent_path() / "lib";
+	std::error_code bundled_lib_ec;
+	if (std::filesystem::is_directory(bundled_lib_dir, bundled_lib_ec)) {
+		const std::filesystem::path canonical_lib_dir = std::filesystem::weakly_canonical(bundled_lib_dir, bundled_lib_ec);
+		const std::string lib_dir = bundled_lib_ec ? bundled_lib_dir.lexically_normal().string() : canonical_lib_dir.string();
+		const char *current_library_path = getenv("LD_LIBRARY_PATH");
+
+		for (char **env_entry = environ; *env_entry; ++env_entry) {
+			if (strncmp(*env_entry, "LD_LIBRARY_PATH=", 16) != 0)
+				spawn_env_strings.emplace_back(*env_entry);
+		}
+
+		std::string library_path = "LD_LIBRARY_PATH=" + lib_dir;
+		if (current_library_path && *current_library_path)
+			library_path += ":" + std::string(current_library_path);
+		spawn_env_strings.push_back(library_path);
+
+		spawn_env_ptrs.reserve(spawn_env_strings.size() + 1);
+		for (std::string &entry : spawn_env_strings)
+			spawn_env_ptrs.push_back(entry.data());
+		spawn_env_ptrs.push_back(nullptr);
+		spawn_env = spawn_env_ptrs.data();
+	}
+#endif
+
+	int ret = posix_spawnp(&pid, serverBinaryPath.c_str(), file_actions_ptr, NULL, const_cast<char *const *>(argv.data()), spawn_env);
 #if defined(__linux__)
 	posix_spawn_file_actions_destroy(&file_actions);
 #endif
