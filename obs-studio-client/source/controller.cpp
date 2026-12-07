@@ -62,6 +62,7 @@ std::wstring utfWorkingDir = L"";
 #include <filesystem>
 #include <fstream>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -369,11 +370,35 @@ static bool is_expected_server_process(uint64_t pid)
 	return canonical_process_path(exe) == canonical_process_path(serverBinaryPath);
 }
 
+static bool read_server_pid_file(const std::string &uri, uint64_t &pid)
+{
+	const std::string path = server_pid_path(uri);
+	int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW);
+	if (fd < 0)
+		return false;
+
+	struct stat pid_stat {};
+	char contents[64] = {};
+	const ssize_t size = ::read(fd, contents, sizeof(contents) - 1);
+	const bool valid = fstat(fd, &pid_stat) == 0 && S_ISREG(pid_stat.st_mode) && pid_stat.st_uid == getuid() &&
+		(pid_stat.st_mode & (S_IWGRP | S_IWOTH)) == 0 && size > 0;
+	close(fd);
+	if (!valid)
+		return false;
+
+	char *end = nullptr;
+	errno = 0;
+	const unsigned long long parsed = strtoull(contents, &end, 10);
+	if (errno != 0 || end == contents)
+		return false;
+	pid = parsed;
+	return true;
+}
+
 static void terminate_stale_server_posix(const std::string &uri)
 {
-	std::ifstream pid_file(server_pid_path(uri));
 	uint64_t pid = 0;
-	if (!(pid_file >> pid) || !is_expected_server_process(pid))
+	if (!read_server_pid_file(uri, pid) || !is_expected_server_process(pid))
 		return;
 
 	::kill((pid_t)pid, SIGKILL);
