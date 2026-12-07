@@ -16,6 +16,7 @@
 
 ******************************************************************************/
 
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <inttypes.h>
@@ -107,11 +108,12 @@ struct ServerData {
 };
 
 #if defined(__linux__) || defined(__FreeBSD__)
-static volatile std::sig_atomic_t shutdown_signal_received = 0;
+static std::atomic<bool> shutdown_signal_received{false};
+static_assert(std::atomic<bool>::is_always_lock_free, "signal flag must be lock-free");
 
 void handleShutdownSignal(int)
 {
-	shutdown_signal_received = 1;
+	shutdown_signal_received.store(true, std::memory_order_relaxed);
 }
 #endif
 
@@ -349,7 +351,7 @@ int main(int argc, char *argv[])
 	bool waitBeforeClosing = false;
 	while (!doShutdown) {
 #if defined(__linux__) || defined(__FreeBSD__)
-		if (shutdown_signal_received) {
+		if (shutdown_signal_received.load(std::memory_order_relaxed)) {
 			blog(LOG_INFO, "Received termination signal, shutting down");
 			break;
 		}
