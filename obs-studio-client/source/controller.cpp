@@ -403,6 +403,9 @@ static void terminate_stale_server_posix(const std::string &uri)
 
 	::kill((pid_t)pid, SIGKILL);
 	for (int i = 0; i < 50; ++i) {
+		int status = 0;
+		if (waitpid((pid_t)pid, &status, WNOHANG) == (pid_t)pid)
+			break;
 		if (::kill((pid_t)pid, 0) != 0 && errno == ESRCH)
 			break;
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
