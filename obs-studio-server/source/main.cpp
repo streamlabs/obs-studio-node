@@ -334,7 +334,9 @@ int main(int argc, char *argv[])
 #if defined(WIN32) || defined(__linux__) || defined(__FreeBSD__)
 	bool waitBeforeClosing = false;
 	while (!doShutdown) {
+#ifdef WIN32
 		OBS_API::PublishOutputState();
+#endif
 		if (sd.count_connected == 0) {
 			auto tp = std::chrono::high_resolution_clock::now();
 			auto delta = tp - sd.last_disconnect;

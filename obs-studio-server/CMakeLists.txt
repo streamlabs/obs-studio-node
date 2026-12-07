@@ -528,6 +528,12 @@ elseif(WIN32)
         "${PROJECT_SOURCE_DIR}/source/process-job-win.hpp"
         "${PROJECT_SOURCE_DIR}/source/osn-multitrack-video-system-info.cpp"
     )
+elseif(UNIX AND NOT APPLE)
+    LIST(
+        APPEND
+        osn-server_SOURCES
+        "${PROJECT_SOURCE_DIR}/source/osn-multitrack-video-system-info-linux.cpp"
+    )
 endif ()
 
 set(OSN_SERVER_CORE_SOURCES ${osn-server_SOURCES})
