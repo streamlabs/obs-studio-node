@@ -1,7 +1,45 @@
 #include "ipc-socket-osx.hpp"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
+
+namespace {
+
+void ignore_sigpipe()
+{
+	static const bool ignored = [] {
+		signal(SIGPIPE, SIG_IGN);
+		return true;
+	}();
+	(void)ignored;
+}
+
+void close_fd(int &fd)
+{
+	if (fd >= 0)
+		close(fd);
+	fd = -1;
+}
+
+bool write_exact(int fd, const char *buffer, size_t buffer_length)
+{
+	size_t offset = 0;
+	while (offset < buffer_length) {
+		ssize_t written = ::write(fd, buffer + offset, buffer_length - offset);
+		if (written > 0) {
+			offset += (size_t)written;
+			continue;
+		}
+		if (written < 0 && errno == EINTR)
+			continue;
+		return false;
+	}
+	return true;
+}
+
+} // namespace
 
 std::unique_ptr<os::apple::socket_osx> os::apple::socket_osx::create(os::create_only_t, const std::string &name)
 {
@@ -15,6 +53,7 @@ std::unique_ptr<os::apple::socket_osx> os::apple::socket_osx::create(os::open_on
 
 os::apple::socket_osx::socket_osx(os::create_only_t, const std::string name)
 {
+	ignore_sigpipe();
 	this->name_req = name + "-req";
 	this->name_rep = name + "-rep";
 
@@ -34,31 +73,48 @@ os::apple::socket_osx::socket_osx(os::create_only_t, const std::string name)
 
 os::apple::socket_osx::socket_osx(os::open_only_t, const std::string name)
 {
+	ignore_sigpipe();
 	this->name_req = name + "-req";
 	this->name_rep = name + "-rep";
-
 	fd_write = -1;
 	fd_read_b = -1;
 	fd_read_nb = -1;
-	const int probe_fd = open(name_req.c_str(), O_WRONLY | O_NONBLOCK);
-	if (probe_fd < 0)
+
+	// Opening the request writer fails with ENXIO until the server has opened
+	// its reader. Keep the descriptor open for the lifetime of the connection;
+	// this both frames large writes correctly and lets either peer observe a
+	// close instead of keeping the FIFO alive through a self-owned writer.
+	fd_write = open(name_req.c_str(), O_WRONLY | O_NONBLOCK);
+	if (fd_write < 0)
 		throw std::runtime_error("IPC server is not accepting requests");
-	close(probe_fd);
+
+	int flags = fcntl(fd_write, F_GETFL, 0);
+	if (flags >= 0)
+		fcntl(fd_write, F_SETFL, flags & ~O_NONBLOCK);
+
+	// The server opens its reply writer immediately after accepting the request
+	// writer, so this blocking open completes the bidirectional handshake.
+	fd_read_b = open(name_rep.c_str(), O_RDONLY);
+	if (fd_read_b < 0) {
+		close_fd(fd_write);
+		throw std::runtime_error("IPC server is not accepting replies");
+	}
+
 	connected = true;
 }
 
-os::apple::socket_osx::~socket_osx() {}
+os::apple::socket_osx::~socket_osx()
+{
+	close_fd(fd_write);
+	close_fd(fd_read_b);
+	close_fd(fd_read_nb);
+}
 
 void os::apple::socket_osx::clean_file_descriptors()
 {
-	if (fd_write > 0)
-		close(fd_write);
-
-	if (fd_read_b > 0)
-		close(fd_read_b);
-
-	if (fd_read_nb > 0)
-		close(fd_read_nb);
+	close_fd(fd_write);
+	close_fd(fd_read_b);
+	close_fd(fd_read_nb);
 
 	remove(name_req.c_str());
 	remove(name_rep.c_str());
@@ -66,15 +122,29 @@ void os::apple::socket_osx::clean_file_descriptors()
 
 uint32_t os::apple::socket_osx::read(char *buffer, size_t buffer_length, bool is_blocking, SocketType t)
 {
-	int file_descriptor = open(t == REQUEST ? name_req.c_str() : name_rep.c_str(), O_RDWR | O_NONBLOCK);
-	if (file_descriptor < 0)
-		return (uint32_t)os::error::Error;
+	if (fd_read_b < 0) {
+		const char *path = t == REQUEST ? name_req.c_str() : name_rep.c_str();
+		fd_read_b = open(path, O_RDONLY);
+		if (fd_read_b < 0)
+			return (uint32_t)os::error::Error;
+
+		// On the server, completing the request-reader open means a client has
+		// connected. Open the reply writer while that client is still in its
+		// constructor, establishing a persistent bidirectional FIFO pair.
+		if (created && t == REQUEST && fd_write < 0) {
+			fd_write = open(name_rep.c_str(), O_WRONLY);
+			if (fd_write < 0) {
+				close_fd(fd_read_b);
+				connected = false;
+				return (uint32_t)os::error::Error;
+			}
+		}
+	}
 
 	size_t offset = 0;
-	bool complete = false;
 	while (offset < buffer_length) {
 		struct pollfd pfd;
-		pfd.fd = file_descriptor;
+		pfd.fd = fd_read_b;
 		pfd.events = POLLIN;
 		pfd.revents = 0;
 
@@ -84,62 +154,53 @@ uint32_t os::apple::socket_osx::read(char *buffer, size_t buffer_length, bool is
 		if (poll_result <= 0)
 			break;
 
-		ssize_t ret = ::read(file_descriptor, buffer + offset, buffer_length - offset);
+		if (pfd.revents & POLLNVAL)
+			break;
+
+		ssize_t ret = ::read(fd_read_b, buffer + offset, buffer_length - offset);
 		if (ret > 0) {
 			offset += (size_t)ret;
 			continue;
 		}
+		if (ret == 0) {
+			connected = false;
+			break;
+		}
 		if (ret < 0 && errno == EINTR)
-			continue;
-		if (ret < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
 			continue;
 		break;
 	}
 
-	complete = offset == buffer_length;
-	close(file_descriptor);
-	return (uint32_t)(complete ? os::error::Success : os::error::Error);
+	return (uint32_t)(offset == buffer_length ? os::error::Success : os::error::Error);
 }
 
 uint32_t os::apple::socket_osx::write(const char *buffer, size_t buffer_length, SocketType t)
 {
-	os::error err = os::error::Error;
-	long ret = 0;
-	int sizeChunks = 8 * 1024; // 8KB
-	std::string typePipe = t == REQUEST ? "client" : "server";
-
-	if (fd_write > 0)
-		close(fd_write);
-
-	fd_write = open(t == REQUEST ? name_req.c_str() : name_rep.c_str(), O_WRONLY | O_DSYNC);
-	if (fd_write < 0) {
-		goto end;
+	// The server never owns the request direction. A temporary writer is used
+	// only by teardown code that wakes a worker blocked in the request reader.
+	if (created && t == REQUEST) {
+		int wake_fd = open(name_req.c_str(), O_WRONLY | O_NONBLOCK);
+		if (wake_fd < 0)
+			return (uint32_t)os::error::Error;
+		bool success = write_exact(wake_fd, buffer, buffer_length);
+		close(wake_fd);
+		return (uint32_t)(success ? os::error::Success : os::error::Error);
 	}
 
-	if (buffer_length <= sizeChunks) {
-		ret = ::write(fd_write, buffer, buffer_length);
-	} else {
-		int size_wrote = 0;
-		while (size_wrote < buffer_length) {
-			if (fd_write < 0)
-				fd_write = open(t == REQUEST ? name_req.c_str() : name_rep.c_str(), O_WRONLY | O_DSYNC);
-
-			bool end = (buffer_length - size_wrote) <= sizeChunks;
-			size_t size_to_write = end ? buffer_length - size_wrote : sizeChunks;
-			ret = ::write(fd_write, buffer + size_wrote, size_to_write);
-			if (ret < 0)
-				break;
-			size_wrote += size_to_write;
+	if (fd_write < 0) {
+		const char *path = t == REQUEST ? name_req.c_str() : name_rep.c_str();
+		fd_write = open(path, O_WRONLY);
+		if (fd_write < 0) {
+			connected = false;
+			return (uint32_t)os::error::Error;
 		}
 	}
 
-	if (ret < 0) {
-		goto end;
+	if (!write_exact(fd_write, buffer, buffer_length)) {
+		connected = false;
+		return (uint32_t)os::error::Error;
 	}
-	err = os::error::Success;
-
-end:
-	return (uint32_t)err;
+	return (uint32_t)os::error::Success;
 }
 
 bool os::apple::socket_osx::is_created()
