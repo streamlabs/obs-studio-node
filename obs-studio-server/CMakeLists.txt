@@ -32,11 +32,13 @@ endif()
 if(WIN32 OR APPLE)
     set(OSN_ENABLE_CRASHPAD_DEFAULT ON)
 else()
-    # Streamlabs does not currently publish a Linux Crashpad artifact. Keep
-    # crash reporting optional so the core server can build and run on Linux.
+    # Linux Crashpad can be built from the upstream Chromium Crashpad sources.
+    # Keep it optional because Streamlabs does not publish a prebuilt Linux
+    # artifact and the upstream build is comparatively expensive.
     set(OSN_ENABLE_CRASHPAD_DEFAULT OFF)
 endif()
 option(OSN_ENABLE_CRASHPAD "Download and link the Streamlabs Crashpad artifact" ${OSN_ENABLE_CRASHPAD_DEFAULT})
+set(OSN_CRASHPAD_ROOT "" CACHE PATH "Prepared Crashpad artifact root containing include/, lib/, and bin/ (Linux)")
 
 if(OSN_ENABLE_CRASHPAD)
 if(WIN32)
@@ -82,6 +84,38 @@ elseif(APPLE)
         crashpad_client
         crashpad_mig_output
         crashpad_util
+    )
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(NOT OSN_CRASHPAD_ROOT)
+        message(FATAL_ERROR "OSN_ENABLE_CRASHPAD on Linux requires OSN_CRASHPAD_ROOT pointing to a prepared Crashpad artifact root")
+    endif()
+    get_filename_component(crashpad_SOURCE_DIR "${OSN_CRASHPAD_ROOT}" ABSOLUTE)
+    foreach(required_file IN ITEMS
+        "lib/${CMAKE_STATIC_LIBRARY_PREFIX}base${CMAKE_STATIC_LIBRARY_SUFFIX}"
+        "lib/${CMAKE_STATIC_LIBRARY_PREFIX}util${CMAKE_STATIC_LIBRARY_SUFFIX}"
+        "lib/${CMAKE_STATIC_LIBRARY_PREFIX}common${CMAKE_STATIC_LIBRARY_SUFFIX}"
+        "lib/${CMAKE_STATIC_LIBRARY_PREFIX}client${CMAKE_STATIC_LIBRARY_SUFFIX}"
+        "bin/crashpad_handler"
+        "include/client/crashpad_client.h"
+        "include/third_party/mini_chromium/mini_chromium/base/files/file_path.h"
+    )
+        if(NOT EXISTS "${crashpad_SOURCE_DIR}/${required_file}")
+            message(FATAL_ERROR "Linux Crashpad artifact is missing ${crashpad_SOURCE_DIR}/${required_file}")
+        endif()
+    endforeach()
+    set(crashpad_BUILD_BYPRODUCTS
+        "<SOURCE_DIR>/lib/${CMAKE_STATIC_LIBRARY_PREFIX}base${CMAKE_STATIC_LIBRARY_SUFFIX}"
+        "<SOURCE_DIR>/lib/${CMAKE_STATIC_LIBRARY_PREFIX}util${CMAKE_STATIC_LIBRARY_SUFFIX}"
+        "<SOURCE_DIR>/lib/${CMAKE_STATIC_LIBRARY_PREFIX}common${CMAKE_STATIC_LIBRARY_SUFFIX}"
+        "<SOURCE_DIR>/lib/${CMAKE_STATIC_LIBRARY_PREFIX}client${CMAKE_STATIC_LIBRARY_SUFFIX}"
+        "<SOURCE_DIR>/bin/crashpad_database_util${CMAKE_EXECUTABLE_SUFFIX}"
+        "<SOURCE_DIR>/bin/crashpad_handler${CMAKE_EXECUTABLE_SUFFIX}"
+        "<SOURCE_DIR>/bin/crashpad_http_upload${CMAKE_EXECUTABLE_SUFFIX}"
+    )
+    # Crashpad's static libraries have cyclic dependencies on Linux. Let GNU ld
+    # rescan them as a group instead of relying on a fragile archive order.
+    set(crashpad_TARGET_LINK_LIBRARIES
+        "$<LINK_GROUP:RESCAN,crashpad_client,crashpad_common,crashpad_util,crashpad_base>"
     )
 endif()
 
@@ -583,7 +617,7 @@ elseif(APPLE)
 else()
     target_link_libraries(obs-studio-server-lib PUBLIC ${PROJECT_LIBRARIES})
     if(OSN_ENABLE_CRASHPAD)
-        target_link_libraries(obs-studio-server-lib PUBLIC crashpad)
+        target_link_libraries(obs-studio-server-lib PUBLIC crashpad dl z)
     endif()
     find_package(X11)
     if(X11_FOUND)

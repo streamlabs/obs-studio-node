@@ -915,7 +915,7 @@ void util::CrashManager::SaveBriefCrashInfoToFile()
 	briefCrashInfoFilename += briefCrashInfoBasename;
 
 	std::ofstream briefCrashInfoFile;
-	briefCrashInfoFile.open(briefCrashInfoFilename);
+	briefCrashInfoFile.open(std::filesystem::path(briefCrashInfoFilename));
 	briefCrashInfoFile << serialized;
 	briefCrashInfoFile.flush();
 	briefCrashInfoFile.close();

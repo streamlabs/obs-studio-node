@@ -37,6 +37,7 @@
 #if defined(__linux__) || defined(__FreeBSD__)
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #endif
 #include "osn-source.hpp"
@@ -907,14 +908,18 @@ std::string crash_handler_pipe;
 
 void OBS_API::SetCrashHandlerPipe(const std::wstring &new_pipe)
 {
-	crash_handler_pipe = std::string(new_pipe.begin(), new_pipe.end()) + std::string("-crash-handler");
+	crash_handler_pipe = std::string(new_pipe.begin(), new_pipe.end());
+#if defined(__linux__) || defined(__FreeBSD__)
+	// POSIX lib-streamlabs-ipc endpoints are bare names, while the
+	// crash-handler endpoint is deliberately shared through /tmp.
+	if (crash_handler_pipe.rfind("/tmp/", 0) != 0)
+		crash_handler_pipe = "/tmp/" + crash_handler_pipe;
+#endif
+	crash_handler_pipe += std::string("-crash-handler");
 }
 
 void writeCrashHandler(std::vector<char> buffer)
 {
-#if (defined(__linux__) || defined(__FreeBSD__)) && !defined(ENABLE_CRASHREPORT)
-	UNUSED_PARAMETER(buffer);
-#else
 #if defined(__linux__) || defined(__FreeBSD__)
 	int file_descriptor = open(crash_handler_pipe.c_str(), O_WRONLY | O_DSYNC | O_NONBLOCK);
 #else
@@ -941,9 +946,9 @@ void writeCrashHandler(std::vector<char> buffer)
 		return;
 	}
 #endif
-	::write(file_descriptor, buffer.data(), buffer.size());
+	const ssize_t bytes_written = ::write(file_descriptor, buffer.data(), buffer.size());
+	(void)bytes_written;
 	close(file_descriptor);
-#endif
 }
 #endif
 
