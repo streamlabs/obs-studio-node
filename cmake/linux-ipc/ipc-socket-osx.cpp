@@ -78,7 +78,7 @@ uint32_t os::apple::socket_osx::read(char *buffer, size_t buffer_length, bool is
 		pfd.events = POLLIN;
 		pfd.revents = 0;
 
-		int poll_result = poll(&pfd, 1, 10000);
+		int poll_result = poll(&pfd, 1, is_blocking ? -1 : 10000);
 		if (poll_result < 0 && errno == EINTR)
 			continue;
 		if (poll_result <= 0)
@@ -130,8 +130,6 @@ uint32_t os::apple::socket_osx::write(const char *buffer, size_t buffer_length, 
 			if (ret < 0)
 				break;
 			size_wrote += size_to_write;
-			close(fd_write);
-			fd_write = -1;
 		}
 	}
 
