@@ -806,10 +806,16 @@ void OBS::Display::SetSize(uint32_t width, uint32_t height)
 	// Store new size.
 	UpdatePreviewArea();
 #elif defined(__linux__) || defined(__FreeBSD__)
-	m_gsInitData.cx = width;
-	m_gsInitData.cy = height;
+	uint32_t safeWidth = width ? width : 1;
+	uint32_t safeHeight = height ? height : 1;
+	m_gsInitData.cx = safeWidth;
+	m_gsInitData.cy = safeHeight;
 	if (m_xDisplay && m_ourWindow) {
-		XResizeWindow(m_xDisplay, m_ourWindow, width, height);
+		if (width == 0 || height == 0)
+			XUnmapWindow(m_xDisplay, m_ourWindow);
+		XResizeWindow(m_xDisplay, m_ourWindow, safeWidth, safeHeight);
+		if (width != 0 && height != 0)
+			XMapWindow(m_xDisplay, m_ourWindow);
 		XFlush(m_xDisplay);
 	}
 	obs_display_resize(m_display, m_gsInitData.cx, m_gsInitData.cy);
