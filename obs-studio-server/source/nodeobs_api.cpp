@@ -1117,8 +1117,7 @@ void OBS_API::OBS_API_initAPI(void *data, const int64_t id, const std::vector<ip
 #if defined(__linux__) || defined(__FreeBSD__)
 #if defined(OSN_ENABLE_WAYLAND)
 	const char *requestedPlatform = getenv("OSN_NIX_PLATFORM");
-	const bool nativeOnlySession = getenv("WAYLAND_DISPLAY") && !getenv("DISPLAY");
-	if ((requestedPlatform && std::strcmp(requestedPlatform, "wayland") == 0) || (!requestedPlatform && nativeOnlySession)) {
+	if (requestedPlatform && std::strcmp(requestedPlatform, "wayland") == 0) {
 		wlDisplay = wl_display_connect(nullptr);
 		if (wlDisplay) {
 			obs_set_nix_platform(OBS_NIX_PLATFORM_WAYLAND);

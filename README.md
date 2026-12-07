@@ -74,7 +74,7 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
 cmake --build build --target install
 ```
 
-Linux rendering currently embeds through X11/XWayland (`OBS_NIX_PLATFORM_X11_EGL`). Native Wayland can be selected with `OSN_NIX_PLATFORM=wayland` for capture-only or headless use; it is also selected automatically when `WAYLAND_DISPLAY` is present and `DISPLAY` is absent. Native Wayland display embedding remains unsupported because Wayland surfaces are process-local objects and cannot be consumed by the separate `obs64` process as an embedded child of an Electron window. Attempting to create an embedded preview in native Wayland mode fails explicitly rather than misinterpreting the X11 handle.
+Linux rendering currently embeds through X11/XWayland (`OBS_NIX_PLATFORM_X11_EGL`). Native Wayland can be selected explicitly with `OSN_NIX_PLATFORM=wayland` for capture-only or headless use when the Streamlabs libobs package was built with `ENABLE_WAYLAND=ON`; it is not selected automatically because libobs does not expose a runtime capability query for its Wayland graphics backend. Native Wayland display embedding remains unsupported because Wayland surfaces are process-local objects and cannot be consumed by the separate `obs64` process as an embedded child of an Electron window. Attempting to create an embedded preview in native Wayland mode fails explicitly rather than misinterpreting the X11 handle.
 
 Linux display capture, audio, and camera sources are provided by the corresponding OBS Linux plugins (PipeWire/xdg-desktop-portal, PulseAudio/V4L2, or X11 capture) when those plugins are present in the libobs package. Crashpad is optional and disabled by default on Linux because Streamlabs does not publish a Linux Crashpad artifact.
 
