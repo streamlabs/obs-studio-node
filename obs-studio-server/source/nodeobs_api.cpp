@@ -26,6 +26,7 @@
 #endif
 #if defined(OSN_ENABLE_GLIB)
 #include <glib.h>
+#include <condition_variable>
 #include <thread>
 #endif
 #ifdef _WIN32
@@ -156,6 +157,19 @@ static wl_display *wlDisplay = nullptr;
 #if defined(OSN_ENABLE_GLIB)
 static GMainLoop *glibMainLoop = nullptr;
 static std::thread glibMainThread;
+static std::mutex glibMainMutex;
+static std::condition_variable glibMainCv;
+static bool glibMainRunning = false;
+
+static gboolean glibMarkMainLoopRunning(gpointer)
+{
+	{
+		std::lock_guard<std::mutex> lock(glibMainMutex);
+		glibMainRunning = true;
+	}
+	glibMainCv.notify_one();
+	return G_SOURCE_REMOVE;
+}
 #endif
 #ifdef WIN32
 std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>> converter;
@@ -1109,8 +1123,17 @@ void OBS_API::OBS_API_initAPI(void *data, const int64_t id, const std::vector<ip
 	if (!glibMainLoop) {
 		glibMainLoop = g_main_loop_new(nullptr, FALSE);
 		if (glibMainLoop) {
+			{
+				std::lock_guard<std::mutex> lock(glibMainMutex);
+				glibMainRunning = false;
+			}
 			GMainLoop *loop = glibMainLoop;
-			glibMainThread = std::thread([loop] { g_main_loop_run(loop); });
+			glibMainThread = std::thread([loop] {
+				g_idle_add(glibMarkMainLoopRunning, nullptr);
+				g_main_loop_run(loop);
+			});
+			std::unique_lock<std::mutex> lock(glibMainMutex);
+			glibMainCv.wait(lock, [] { return glibMainRunning; });
 		}
 	}
 #endif
@@ -2228,6 +2251,8 @@ void OBS_API::destroyOBS_API(void)
 			glibMainThread.join();
 		g_main_loop_unref(glibMainLoop);
 		glibMainLoop = nullptr;
+		std::lock_guard<std::mutex> lock(glibMainMutex);
+		glibMainRunning = false;
 	}
 #endif
 
