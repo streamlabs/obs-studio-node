@@ -1116,6 +1116,11 @@ void OBS_API::OBS_API_initAPI(void *data, const int64_t id, const std::vector<ip
 
 	// This code initializes the graphics susbsystem and hardware acceleration features
 	obs_video_info *ovi = obs_create_video_info();
+#if defined(__linux__) || defined(__FreeBSD__)
+	// Streamlabs libobs currently defaults non-Windows builds to the macOS
+	// dylib name. On Linux the platform loader appends .so itself.
+	ovi->graphics_module = "libobs-opengl";
+#endif
 	const auto resetResult = obs_reset_video(ovi);
 	if (resetResult != OBS_VIDEO_SUCCESS) {
 		rval.push_back(ipc::value((uint64_t)ErrorCode::CriticalError));
