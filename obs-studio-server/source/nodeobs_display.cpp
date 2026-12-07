@@ -28,6 +28,7 @@
 #include <util/platform.h>
 #if defined(__linux__) || defined(__FreeBSD__)
 #include <X11/Xlib.h>
+#include <obs-nix-platform.h>
 #endif
 
 #define HANDLE_RADIUS 5.0f
@@ -526,6 +527,10 @@ OBS::Display::Display(uint64_t windowHandle, enum obs_video_rendering_mode mode,
 	blog(LOG_INFO, "[DISPLAY_SCALE] OBS::Display::Display() dpiAwareness: %d; dpi: %u; display: %p", (int)dpiAwareness, dpi, this);
 
 #elif defined(__linux__) || defined(__FreeBSD__)
+	if (obs_get_nix_platform() == OBS_NIX_PLATFORM_WAYLAND)
+		throw std::runtime_error(
+			"native Wayland preview embedding is not supported by obs-studio-node; run the host application in X11/XWayland mode");
+
 	static std::once_flag x11_threads_once;
 	std::call_once(x11_threads_once, [] { XInitThreads(); });
 

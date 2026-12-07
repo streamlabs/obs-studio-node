@@ -20,6 +20,10 @@
 #if defined(__linux__) || defined(__FreeBSD__)
 #include <obs-nix-platform.h>
 #endif
+#if defined(OSN_ENABLE_WAYLAND)
+#include <wayland-client.h>
+#include <cstring>
+#endif
 #ifdef _WIN32
 #include <util/windows/dll-blocklist.h>
 #endif
@@ -142,6 +146,9 @@ struct NodeOBSLogParam final {
 
 std::string g_moduleDirectory = "";
 os_cpu_usage_info_t *cpuUsageInfo = nullptr;
+#if defined(OSN_ENABLE_WAYLAND)
+static wl_display *wlDisplay = nullptr;
+#endif
 #ifdef WIN32
 std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>> converter;
 HMODULE hRtwq;
@@ -1091,7 +1098,24 @@ void OBS_API::OBS_API_initAPI(void *data, const int64_t id, const std::vector<ip
 	std::vector<char> userData = std::vector<char>(1024);
 	os_get_config_path(userData.data(), userData.capacity() - 1, "slobs-client/plugin_config");
 #if defined(__linux__) || defined(__FreeBSD__)
+#if defined(OSN_ENABLE_WAYLAND)
+	const char *requestedPlatform = getenv("OSN_NIX_PLATFORM");
+	const bool nativeOnlySession = getenv("WAYLAND_DISPLAY") && !getenv("DISPLAY");
+	if ((requestedPlatform && std::strcmp(requestedPlatform, "wayland") == 0) || (!requestedPlatform && nativeOnlySession)) {
+		wlDisplay = wl_display_connect(nullptr);
+		if (wlDisplay) {
+			obs_set_nix_platform(OBS_NIX_PLATFORM_WAYLAND);
+			obs_set_nix_platform_display(wlDisplay);
+		} else {
+			blog(LOG_WARNING, "Unable to connect to the Wayland display; falling back to X11/XWayland");
+			obs_set_nix_platform(OBS_NIX_PLATFORM_X11_EGL);
+		}
+	} else {
+		obs_set_nix_platform(OBS_NIX_PLATFORM_X11_EGL);
+	}
+#else
 	obs_set_nix_platform(OBS_NIX_PLATFORM_X11_EGL);
+#endif
 #endif
 	if (!obs_startup(locale.c_str(), userData.data(), NULL)) {
 		// TODO: We should return an error code if obs fails to initialize.
@@ -2174,6 +2198,13 @@ void OBS_API::destroyOBS_API(void)
 		blog(LOG_DEBUG, "OBS_API::destroyOBS_API calling obs_shutdown, objects allocated %d", bnum_allocs());
 		obs_shutdown();
 	}
+
+#if defined(OSN_ENABLE_WAYLAND)
+	if (wlDisplay) {
+		wl_display_disconnect(wlDisplay);
+		wlDisplay = nullptr;
+	}
+#endif
 
 	// Release each obs module (dlls for windows)
 	// TODO: We should release these modules (dlls) manually and not let the garbage

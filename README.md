@@ -1,6 +1,6 @@
 # libobs via node bindings
 This library intends to provide bindings to obs-studio's internal library, named libobs accordingly, for the purpose of using it from a node runtime.
-Windows, macOS, and Linux (X11) are supported.
+Windows, macOS, and Linux (X11/XWayland, plus capture-only native Wayland) are supported.
 
 # Building
 
@@ -60,7 +60,7 @@ Linux builds use the system C++ toolchain, CMake, X11/XRandR development headers
 Install the basic build dependencies on Debian/Ubuntu with:
 
 ```
-sudo apt-get install build-essential cmake ninja-build pkg-config libcurl4-openssl-dev libx11-dev libxrandr-dev
+sudo apt-get install build-essential cmake ninja-build pkg-config libcurl4-openssl-dev libx11-dev libxrandr-dev libwayland-dev
 ```
 
 Configure with a `LibObsConfig.cmake` package that points at the Streamlabs libobs build:
@@ -74,7 +74,9 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
 cmake --build build --target install
 ```
 
-Linux rendering currently embeds through X11/XWayland (`OBS_NIX_PLATFORM_X11_EGL`). Linux display capture, audio, and camera sources are provided by the corresponding OBS Linux plugins (PipeWire/PulseAudio/V4L2) when those plugins are present in the libobs package. Crashpad is optional and disabled by default on Linux because Streamlabs does not publish a Linux Crashpad artifact.
+Linux rendering currently embeds through X11/XWayland (`OBS_NIX_PLATFORM_X11_EGL`). Native Wayland can be selected with `OSN_NIX_PLATFORM=wayland` for capture-only or headless use; it is also selected automatically when `WAYLAND_DISPLAY` is present and `DISPLAY` is absent. Native Wayland display embedding remains unsupported because Wayland surfaces are process-local objects and cannot be consumed by the separate `obs64` process as an embedded child of an Electron window. Attempting to create an embedded preview in native Wayland mode fails explicitly rather than misinterpreting the X11 handle.
+
+Linux display capture, audio, and camera sources are provided by the corresponding OBS Linux plugins (PipeWire/xdg-desktop-portal, PulseAudio/V4L2, or X11 capture) when those plugins are present in the libobs package. Crashpad is optional and disabled by default on Linux because Streamlabs does not publish a Linux Crashpad artifact.
 
 ### Custom OBS Build
 By default, we download a pre-built version of libobs if none is specified. However, this pre-built version may not be what you want to use or maybe you're testing a new obs feature.
