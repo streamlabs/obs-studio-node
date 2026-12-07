@@ -67,7 +67,7 @@ static void FixChromeD3DIssue(HWND chromeWindow)
 #endif
 
 
-static uint64_t readNativeWindowHandle(const Napi::Buffer<void *> &buffer)
+static uint64_t readNativeWindowHandle(const Napi::Buffer<uint8_t> &buffer)
 {
 #if defined(__linux__) || defined(__FreeBSD__)
 	// Electron exposes an X11 Window as a native-endian 32-bit XID on Linux.
@@ -97,7 +97,7 @@ Napi::Value display::OBS_content_setDayTheme(const Napi::CallbackInfo &info)
 
 Napi::Value display::OBS_content_createDisplay(const Napi::CallbackInfo &info)
 {
-	Napi::Buffer<void *> bufferData = info[0].As<Napi::Buffer<void *>>();
+	Napi::Buffer<uint8_t> bufferData = info[0].As<Napi::Buffer<uint8_t>>();
 	uint64_t windowHandle = readNativeWindowHandle(bufferData);
 
 #ifdef WIN32
@@ -182,7 +182,7 @@ Napi::Value display::OBS_content_getDisplayPreviewSize(const Napi::CallbackInfo 
 
 Napi::Value display::OBS_content_createSourcePreviewDisplay(const Napi::CallbackInfo &info)
 {
-	Napi::Buffer<void *> bufferData = info[0].As<Napi::Buffer<void *>>();
+	Napi::Buffer<uint8_t> bufferData = info[0].As<Napi::Buffer<uint8_t>>();
 	uint64_t windowHandle = readNativeWindowHandle(bufferData);
 
 #ifdef WIN32
