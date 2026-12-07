@@ -96,17 +96,24 @@ ninja -C out/Default crashpad_handler crashpad_database_util crashpad_http_uploa
   obj/client/libclient.a obj/client/libcommon.a obj/util/libutil.a \
   obj/third_party/mini_chromium/mini_chromium/base/libbase.a
 
-rm -rf "$OUTDIR"
-mkdir -p "$OUTDIR/lib" "$OUTDIR/bin" "$OUTDIR/include"
-cp out/Default/crashpad_handler out/Default/crashpad_database_util out/Default/crashpad_http_upload "$OUTDIR/bin/"
+STAGING_DIR="$WORKDIR/artifact-staging"
+rm -rf "$STAGING_DIR"
+mkdir -p "$STAGING_DIR/lib" "$STAGING_DIR/bin" "$STAGING_DIR/include"
+cp out/Default/crashpad_handler out/Default/crashpad_database_util out/Default/crashpad_http_upload "$STAGING_DIR/bin/"
 cp out/Default/obj/third_party/mini_chromium/mini_chromium/base/libbase.a \
   out/Default/obj/client/libcommon.a \
   out/Default/obj/client/libclient.a \
   out/Default/obj/util/libutil.a \
-  "$OUTDIR/lib/"
+  "$STAGING_DIR/lib/"
 
-copy_headers "$PWD" "$OUTDIR/include" client util base build compat minidump snapshot third_party
-copy_headers "$PWD/third_party/mini_chromium/mini_chromium" "$OUTDIR/include/third_party/mini_chromium/mini_chromium" base build
+copy_headers "$PWD" "$STAGING_DIR/include" client util base build compat minidump snapshot third_party
+copy_headers "$PWD/third_party/mini_chromium/mini_chromium" "$STAGING_DIR/include/third_party/mini_chromium/mini_chromium" base build
+
+# Treat OUTDIR as a merge destination rather than an exclusive directory. Users
+# may point it at an existing toolchain/runtime root; only overwrite the files
+# produced by this script and leave unrelated files intact.
+mkdir -p "$OUTDIR"
+cp -a "$STAGING_DIR/." "$OUTDIR/"
 
 printf 'Crashpad Linux artifact written to %s\n' "$OUTDIR"
 printf 'Configure obs-studio-node with: -DOSN_ENABLE_CRASHPAD=ON -DOSN_CRASHPAD_ROOT=%s\n' "$OUTDIR"
