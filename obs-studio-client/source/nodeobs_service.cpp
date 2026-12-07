@@ -40,7 +40,48 @@
 
 #define TOTALBYTES 8192
 #endif
+
+#if defined(__linux__)
+#include <dirent.h>
+#include <fcntl.h>
+#include <linux/videodev2.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#endif
 enum VcamInstalledStatus : uint8_t { NotInstalled = 0, LegacyInstalled = 1, Installed = 2 };
+
+#if defined(__linux__)
+static bool linuxHasV4L2OutputDevice()
+{
+	DIR *devDir = opendir("/dev");
+	if (!devDir)
+		return false;
+
+	bool found = false;
+	while (dirent *entry = readdir(devDir)) {
+		if (std::string(entry->d_name).rfind("video", 0) != 0)
+			continue;
+
+		const std::string devicePath = std::string("/dev/") + entry->d_name;
+		const int fd = open(devicePath.c_str(), O_RDWR | O_NONBLOCK);
+		if (fd < 0)
+			continue;
+
+		v4l2_capability capability = {};
+		if (ioctl(fd, VIDIOC_QUERYCAP, &capability) == 0) {
+			const uint32_t deviceCaps = (capability.capabilities & V4L2_CAP_DEVICE_CAPS) ? capability.device_caps : capability.capabilities;
+			found = (deviceCaps & V4L2_CAP_VIDEO_OUTPUT) != 0;
+		}
+		close(fd);
+
+		if (found)
+			break;
+	}
+
+	closedir(devDir);
+	return found;
+}
+#endif
 
 bool service::isWorkerRunning = false;
 bool service::worker_stop = true;
@@ -539,6 +580,8 @@ Napi::Value service::OBS_service_isVirtualCamPluginInstalled(const Napi::Callbac
 #elif __APPLE__
 	bool isInstalled = g_util_osx->isPluginInstalled();
 	return Napi::Number::New(info.Env(), isInstalled ? VcamInstalledStatus::Installed : VcamInstalledStatus::NotInstalled);
+#elif defined(__linux__)
+	return Napi::Number::New(info.Env(), linuxHasV4L2OutputDevice() ? VcamInstalledStatus::Installed : VcamInstalledStatus::NotInstalled);
 #else
 	return info.Env().Undefined();
 #endif
