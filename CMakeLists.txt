@@ -280,6 +280,11 @@ if(UNIX AND NOT APPLE)
     string(REPLACE "\tfd_read_nb = -1;\n\tconnected = true;" "\tfd_read_nb = -1;\n\tconst int probe_fd = open(name_req.c_str(), O_WRONLY | O_NONBLOCK);\n\tif (probe_fd < 0)\n\t\tthrow std::runtime_error(\"IPC server is not accepting requests\");\n\tclose(probe_fd);\n\tconnected = true;" osn_ipc_sem_contents "${osn_ipc_sem_contents}")
     file(WRITE "${osn_ipc_sem_file}" "${osn_ipc_sem_contents}")
   endforeach()
+  # FIFO reads can be short even when a complete frame is available. Replace
+  # the macOS socket backend's single-read logic with exact framing reads for
+  # Linux; otherwise reply headers can be misaligned and crash deserialization.
+  configure_file("${CMAKE_SOURCE_DIR}/cmake/linux-ipc/ipc-socket-osx.cpp"
+                 "${OSN_IPC_LINUX_SOURCE}/source/apple/ipc-socket-osx.cpp" COPYONLY)
   file(READ "${OSN_IPC_LINUX_SOURCE}/CMakeLists.txt" osn_ipc_cmake)
   string(REPLACE "ELSEIF(APPLE)" "ELSEIF(APPLE OR UNIX)" osn_ipc_cmake "${osn_ipc_cmake}")
   file(WRITE "${OSN_IPC_LINUX_SOURCE}/CMakeLists.txt" "${osn_ipc_cmake}")

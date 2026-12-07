@@ -960,13 +960,11 @@ void addModulePaths()
 	obs_add_module_path(std::string(g_moduleDirectory + "/PlugIns/%module%.plugin/Contents/MacOS/").c_str(),
 			    std::string(g_moduleDirectory + "/PlugIns/%module%.plugin/Contents/Resources/").c_str());
 #else
-	// Linux installs obs64 into bin/, while libobs plugins and data live in
-	// the package root. The second path keeps per-module data layout compatible
-	// with upstream OBS Linux plugins.
-	obs_add_module_path(std::string(g_moduleDirectory + "/../obs-plugins/64bit").c_str(),
-			    std::string(g_moduleDirectory + "/../data/obs-plugins/%module%").c_str());
-	obs_add_module_path(std::string(g_moduleDirectory + "/../obs-plugins").c_str(),
-			    std::string(g_moduleDirectory + "/../data/obs-plugins/%module%").c_str());
+	// Desktop sets the working directory to the obs-studio-node package root.
+	obs_add_module_path(std::string(g_moduleDirectory + "/obs-plugins/64bit").c_str(),
+			    std::string(g_moduleDirectory + "/data/obs-plugins/%module%").c_str());
+	obs_add_module_path(std::string(g_moduleDirectory + "/obs-plugins").c_str(),
+			    std::string(g_moduleDirectory + "/data/obs-plugins/%module%").c_str());
 #endif
 }
 
@@ -1085,11 +1083,7 @@ void OBS_API::OBS_API_initAPI(void *data, const int64_t id, const std::vector<ip
 		func();
 	}
 #endif
-	#if defined(__linux__) || defined(__FreeBSD__)
-	obs_add_data_path((g_moduleDirectory + "/../data/libobs/").c_str());
-#else
-	obs_add_data_path((g_moduleDirectory + "/data/libobs/").c_str());
-#endif
+		obs_add_data_path((g_moduleDirectory + "/data/libobs/").c_str());
 	slobs_plugin = appdata.substr(0, appdata.size() - strlen("/slobs-client"));
 	slobs_plugin.append("/slobs-plugins");
 	obs_add_data_path((slobs_plugin + "/data/").c_str());
