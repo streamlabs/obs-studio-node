@@ -59,6 +59,8 @@ void osn::Input::Register(ipc::server &srv)
 	cls->register_function(
 		std::make_shared<ipc::function>("SetMonitoringType", std::vector<ipc::type>{ipc::type::UInt64, ipc::type::Int32}, SetMonitoringType));
 	cls->register_function(
+		std::make_shared<ipc::function>("SetMonitoringEnabled", std::vector<ipc::type>{ipc::type::UInt64, ipc::type::UInt32}, SetMonitoringEnabled));
+	cls->register_function(
 		std::make_shared<ipc::function>("GetDeInterlaceFieldOrder", std::vector<ipc::type>{ipc::type::UInt64}, GetDeInterlaceFieldOrder));
 	cls->register_function(std::make_shared<ipc::function>("SetDeInterlaceFieldOrder", std::vector<ipc::type>{ipc::type::UInt64, ipc::type::Int32},
 							       SetDeInterlaceFieldOrder));
@@ -395,6 +397,15 @@ void osn::Input::GetMonitoringType(void *data, const int64_t id, const std::vect
 	AUTO_DEBUG;
 }
 
+static bool supports_disabled_monitor_only()
+{
+#ifdef LIBOBS_HAS_MONITOR_ONLY_DISABLED
+	return obs_monitoring_type_suppresses_output(OBS_MONITORING_TYPE_MONITOR_ONLY_DISABLED);
+#else
+	return false;
+#endif
+}
+
 void osn::Input::SetMonitoringType(void *data, const int64_t id, const std::vector<ipc::value> &args, std::vector<ipc::value> &rval)
 {
 	obs_source_t *input = osn::Source::Manager::GetInstance().find(args[0].value_union.ui64);
@@ -402,7 +413,27 @@ void osn::Input::SetMonitoringType(void *data, const int64_t id, const std::vect
 		PRETTY_ERROR_RETURN(ErrorCode::InvalidReference, "Input reference is not valid.");
 	}
 
-	obs_source_set_monitoring_type(input, (obs_monitoring_type)args[1].value_union.ui32);
+	int32_t type = args[1].value_union.i32;
+	constexpr int32_t monitoringOnlyDisabled = 3; // Also accepted over IPC when building against the previous OBS SDK.
+	if (type == monitoringOnlyDisabled && !supports_disabled_monitor_only())
+		type = OBS_MONITORING_TYPE_MONITOR_ONLY;
+	obs_source_set_monitoring_type(input, static_cast<obs_monitoring_type>(type));
+
+	rval.push_back(ipc::value((uint64_t)ErrorCode::Ok));
+	rval.push_back(ipc::value(obs_source_get_monitoring_type(input)));
+	AUTO_DEBUG;
+}
+
+void osn::Input::SetMonitoringEnabled(void *data, const int64_t id, const std::vector<ipc::value> &args, std::vector<ipc::value> &rval)
+{
+	obs_source_t *input = osn::Source::Manager::GetInstance().find(args[0].value_union.ui64);
+	if (!input) {
+		PRETTY_ERROR_RETURN(ErrorCode::InvalidReference, "Input reference is not valid.");
+	}
+
+	const bool enabled = args[1].value_union.ui32 != 0;
+	if (enabled || obs_source_get_monitoring_type(input) != OBS_MONITORING_TYPE_MONITOR_ONLY || supports_disabled_monitor_only())
+		obs_source_set_monitoring_enabled(input, enabled);
 
 	rval.push_back(ipc::value((uint64_t)ErrorCode::Ok));
 	rval.push_back(ipc::value(obs_source_get_monitoring_type(input)));

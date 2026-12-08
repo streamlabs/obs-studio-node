@@ -13,7 +13,8 @@ export declare const enum ESourceFlags {
 export declare const enum EMonitoringType {
     None = 0,
     MonitoringOnly = 1,
-    MonitoringAndOutput = 2
+    MonitoringAndOutput = 2,
+    MonitoringOnlyDisabled = 3
 }
 export declare const enum EOrderMovement {
     Up = 0,
@@ -528,6 +529,7 @@ export interface IInput extends ISource {
     showing: boolean;
     audioMixers: number;
     monitoringType: EMonitoringType;
+    setMonitoringEnabled(enabled: boolean): EMonitoringType;
     deinterlaceFieldOrder: EDeinterlaceFieldOrder;
     deinterlaceMode: EDeinterlaceMode;
     duplicate(name?: string, isPrivate?: boolean): IInput;
@@ -780,6 +782,8 @@ export declare const enum ERecordingFormat {
     MP4 = "mp4",
     FLV = "flv",
     MOV = "mov",
+    HybridMP4 = "hybrid_mp4",
+    HybridMOV = "hybrid_mov",
     MKV = "mkv",
     MPEGTS = "ts",
     HLS = "m3u8"
@@ -817,6 +821,10 @@ export interface IAudioEncoderFactory {
     create(id: string, name: string): IAudioEncoder;
 }
 export interface IVideoEncoderFactory {
+    getMissingEncoderInfo(id: string): {
+        name: string;
+        reason: 'outdated_driver' | 'unsupported_av1' | 'unknown';
+    };
     types(): string[];
     types(filter: EVideoEncoderType): string[];
     create(id: string, name: string, settings?: ISettings): IVideoEncoder;
@@ -1170,6 +1178,10 @@ interface INodeObs {
     [key: string]: any;
     readonly AutoOptimizer: IAutoOptimizer;
     OBS_API_initAPI(options: IOBSAPIInitializationOptions): EVideoCodes;
+    OBS_API_getModuleLoadFailures(): IObsModuleLoadFailure[];
+    OBS_service_isVirtualCamPluginInstalled(): EVcamInstalledStatus;
+    OBS_service_installVirtualCamPlugin(): number;
+    OBS_service_processReplayBufferHotkey(): void;
     OBS_settings_saveSettings(category: string, settings: any[]): void;
     OBS_content_takeScreenshot(video: IVideo, directory: string, filenameFormat: string, noSpace?: boolean): Promise<IScreenshotResult>;
     OBS_content_takeScreenshot(video: IVideo[], directory: string, filenameFormat: string, noSpace?: boolean): Promise<IScreenshotResult[]>;

@@ -1,7 +1,12 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include "nodeobs_configManager.hpp"
+#include "nodeobs_service.h"
+#include "obs-setup.hpp"
+#include "osn-error.hpp"
 #include "osn-file-output.hpp"
 #include "osn-recording.hpp"
+#include "shared.hpp"
 #include <util/platform.h>
 #include <filesystem>
 #include <fstream>
@@ -19,51 +24,85 @@
 // disk-only check sees nothing and hands out the same name.
 
 namespace {
-// Registers an output with the manager for as long as the test needs it. FindBestFilename only
-// sees outputs that are in the manager, which is also what makes a stale claim harmless -- a
-// destroyed output is gone from the map and therefore invisible.
-class ScopedOutput {
+class FilenameOutputs {
 public:
-	ScopedOutput() : output(std::vector<std::string>{}) { osn::IFileOutput::Manager::GetInstance().allocate(&output); }
-	~ScopedOutput() { osn::IFileOutput::Manager::GetInstance().free(&output); }
+	FilenameOutputs()
+	{
+		REQUIRE(obs_startup("en-US", nullptr, nullptr));
+		obs_output_info writer{};
+		writer.id = "mp4_output";
+		writer.flags = OBS_OUTPUT_ENCODED;
+		writer.get_name = [](void *) { return "Filename reservation test"; };
+		writer.create = [](obs_data_t *, obs_output_t *output) -> void * {
+			signal_handler_add(obs_output_get_signal_handler(output),
+					   "void resolve_split_file(string proposed_file, bool allow_overwrite, out string resolved_file)");
+			return output;
+		};
+		writer.destroy = [](void *) {};
+		writer.start = [](void *) { return false; };
+		writer.stop = [](void *, uint64_t) {};
+		writer.encoded_packet = [](void *, encoder_packet *) {};
+		obs_register_output(&writer);
+		first = obs_output_create(writer.id, "first", nullptr, nullptr);
+		second = obs_output_create(writer.id, "second", nullptr, nullptr);
+		REQUIRE(first);
+		REQUIRE(second);
+	}
 
-	osn::FileOutput *get() { return &output; }
+	~FilenameOutputs()
+	{
+		osn::IFileOutput::ReleaseFilenames(first);
+		osn::IFileOutput::ReleaseFilenames(second);
+		obs_output_release(first);
+		obs_output_release(second);
+		obs_wait_for_destroy_queue();
+		obs_shutdown();
+	}
 
-private:
-	osn::FileOutput output;
+	obs_output_t *first;
+	obs_output_t *second;
 };
 
-std::string resolve(const std::string &path, osn::FileOutput *owner, bool noSpace = false, bool allowOverwrite = false)
+std::string resolve(const std::string &path, obs_output_t *owner, bool noSpace = false, bool allowOverwrite = false)
 {
 	std::string resolved = path;
-	osn::IFileOutput::FindBestFilename(resolved, noSpace, owner, allowOverwrite);
+	REQUIRE(osn::IFileOutput::FindBestFilename(resolved, noSpace, owner, allowOverwrite));
 	return resolved;
 }
+
+std::string reserveSplit(obs_output_t *owner, const std::string &path)
+{
+	calldata_t data{};
+	calldata_set_string(&data, "proposed_file", path.c_str());
+	signal_handler_signal(obs_output_get_signal_handler(owner), "resolve_split_file", &data);
+	const char *resolved = calldata_string(&data, "resolved_file");
+	std::string result = resolved ? resolved : "";
+	calldata_free(&data);
+	REQUIRE_FALSE(result.empty());
+	return result;
+}
 }
 
-TEST_CASE("FindBestFilename avoids a path claimed by another live output", "[file-output]")
+TEST_CASE_METHOD(FilenameOutputs, "FindBestFilename avoids a path claimed by another live output", "[file-output]")
 {
-	ScopedOutput first;
-	ScopedOutput second;
-
 	const std::string wanted = "C:/osn-test/2026-08-08 14-30-12.mp4";
 
 	SECTION("second output is bumped, first keeps the name")
 	{
-		REQUIRE(resolve(wanted, first.get()) == wanted);
-		REQUIRE(resolve(wanted, second.get()) == "C:/osn-test/2026-08-08 14-30-12 (2).mp4");
+		REQUIRE(resolve(wanted, first) == wanted);
+		REQUIRE(resolve(wanted, second) == "C:/osn-test/2026-08-08 14-30-12 (2).mp4");
 	}
 
 	SECTION("noSpace uses the underscore form")
 	{
-		REQUIRE(resolve(wanted, first.get(), true) == wanted);
-		REQUIRE(resolve(wanted, second.get(), true) == "C:/osn-test/2026-08-08 14-30-12_2.mp4");
+		REQUIRE(resolve(wanted, first, true) == wanted);
+		REQUIRE(resolve(wanted, second, true) == "C:/osn-test/2026-08-08 14-30-12_2.mp4");
 	}
 
 	SECTION("overwrite does not license two live outputs onto one file")
 	{
-		REQUIRE(resolve(wanted, first.get(), false, true) == wanted);
-		REQUIRE(resolve(wanted, second.get(), false, true) == "C:/osn-test/2026-08-08 14-30-12 (2).mp4");
+		REQUIRE(resolve(wanted, first, false, true) == wanted);
+		REQUIRE(resolve(wanted, second, false, true) == "C:/osn-test/2026-08-08 14-30-12 (2).mp4");
 	}
 
 #ifdef WIN32
@@ -71,29 +110,44 @@ TEST_CASE("FindBestFilename avoids a path claimed by another live output", "[fil
 	// is an ordinary filename character, so these really are different paths.
 	SECTION("separator and case differences do not evade the check")
 	{
-		REQUIRE(resolve(wanted, first.get()) == wanted);
-		REQUIRE(resolve("C:\\OSN-Test\\2026-08-08 14-30-12.mp4", second.get()) == "C:\\OSN-Test\\2026-08-08 14-30-12 (2).mp4");
+		REQUIRE(resolve(wanted, first) == wanted);
+		REQUIRE(resolve("C:\\OSN-Test\\2026-08-08 14-30-12.mp4", second) == "C:\\OSN-Test\\2026-08-08 14-30-12 (2).mp4");
 	}
 #else
 	SECTION("paths differing only by separator are distinct files")
 	{
-		REQUIRE(resolve(wanted, first.get()) == wanted);
+		REQUIRE(resolve(wanted, first) == wanted);
 		const std::string backslashed = "C:\\osn-test\\2026-08-08 14-30-12.mp4";
-		REQUIRE(resolve(backslashed, second.get()) == backslashed);
+		REQUIRE(resolve(backslashed, second) == backslashed);
 	}
 #endif
 
-	SECTION("the name is reusable once the first output stops")
+	SECTION("a split is reserved before the writer creates the next file")
 	{
-		REQUIRE(resolve(wanted, first.get()) == wanted);
-		first.get()->claimedFilePath.clear();
-		REQUIRE(resolve(wanted, second.get()) == wanted);
+		const std::string split = "C:/osn-test/next.mp4";
+		REQUIRE(resolve(wanted, first) == wanted);
+		REQUIRE(reserveSplit(first, split) == split);
+		CHECK(resolve(split, second, true, true) == "C:/osn-test/next_2.mp4");
+		osn::IFileOutput::ReleaseFilenames(second);
+		CHECK(resolve(wanted, second, false, true) == "C:/osn-test/2026-08-08 14-30-12 (2).mp4");
+		osn::IFileOutput::ReleaseFilenames(second);
+		obs_output_signal_stop(first, OBS_OUTPUT_SUCCESS);
+		CHECK(resolve(split, second, true, true) == split);
 	}
 
-	SECTION("re-resolving for the same owner is idempotent")
+	SECTION("the name is reusable once the first output stops")
 	{
-		REQUIRE(resolve(wanted, first.get()) == wanted);
-		REQUIRE(resolve(wanted, first.get()) == wanted);
+		REQUIRE(resolve(wanted, first) == wanted);
+		obs_output_signal_stop(first, OBS_OUTPUT_SUCCESS);
+		REQUIRE(resolve(wanted, second) == wanted);
+	}
+
+	SECTION("a second start on the same writer keeps its original reservation")
+	{
+		REQUIRE(resolve(wanted, first) == wanted);
+		std::string another = "C:/osn-test/another.mp4";
+		CHECK_FALSE(osn::IFileOutput::FindBestFilename(another, false, first, true));
+		CHECK(resolve(wanted, second, false, true) == "C:/osn-test/2026-08-08 14-30-12 (2).mp4");
 	}
 
 	// osn_generate_formatted_filename() appends the extension and then truncates to 255 bytes, so a
@@ -101,16 +155,16 @@ TEST_CASE("FindBestFilename avoids a path claimed by another live output", "[fil
 	SECTION("an extensionless name is still made unique")
 	{
 		const std::string noExt = "C:/osn-test/2026-08-08 14-30-12";
-		REQUIRE(resolve(noExt, first.get()) == noExt);
-		REQUIRE(resolve(noExt, second.get()) == noExt + " (2)");
+		REQUIRE(resolve(noExt, first) == noExt);
+		REQUIRE(resolve(noExt, second) == noExt + " (2)");
 	}
 
 	// A dot in a directory name is not an extension; the counter belongs on the filename.
 	SECTION("a dot in a directory is not treated as the extension")
 	{
 		const std::string dottedDir = "C:/osn.test/recording";
-		REQUIRE(resolve(dottedDir, first.get()) == dottedDir);
-		REQUIRE(resolve(dottedDir, second.get()) == "C:/osn.test/recording (2)");
+		REQUIRE(resolve(dottedDir, first) == dottedDir);
+		REQUIRE(resolve(dottedDir, second) == "C:/osn.test/recording (2)");
 	}
 }
 
@@ -159,10 +213,8 @@ TEST_CASE("DecoratedFileFormat wraps the configured pattern", "[file-output]")
 	}
 }
 
-TEST_CASE("FindBestFilename keeps its existing on-disk behaviour", "[file-output]")
+TEST_CASE_METHOD(FilenameOutputs, "FindBestFilename keeps its existing on-disk behaviour", "[file-output]")
 {
-	ScopedOutput only;
-
 	const std::string dir = std::string(OSN_TEST_WD) + "/osn-file-output-test";
 	os_mkdirs(dir.c_str());
 	const std::string wanted = dir + "/existing.mp4";
@@ -175,12 +227,12 @@ TEST_CASE("FindBestFilename keeps its existing on-disk behaviour", "[file-output
 
 	SECTION("an existing file is stepped over")
 	{
-		REQUIRE(resolve(wanted, only.get()) == dir + "/existing (2).mp4");
+		REQUIRE(resolve(wanted, first) == dir + "/existing (2).mp4");
 	}
 
 	SECTION("overwrite still reuses an existing file with no live claim")
 	{
-		REQUIRE(resolve(wanted, only.get(), false, true) == wanted);
+		REQUIRE(resolve(wanted, first, false, true) == wanted);
 	}
 
 	os_unlink(wanted.c_str());
@@ -219,6 +271,98 @@ public:
 	std::filesystem::path path;
 	std::vector<std::filesystem::path> links;
 };
+
+class RecordingWithoutPlugins {
+public:
+	RecordingWithoutPlugins()
+	{
+		REQUIRE(obs_startup("en-US", nullptr, nullptr));
+#ifdef __APPLE__
+		platform.init();
+		g_util_osx = &platform;
+#endif
+		const auto oldFile = configs.getRecord();
+		previousDirectory = oldFile.substr(0, oldFile.find_last_of("/\\"));
+		configs.reloadConfig();
+		configs.setAppdataPath(utf8(directory.path));
+	}
+
+	~RecordingWithoutPlugins()
+	{
+		OBS_service::setRecordingOutput(nullptr);
+		obs_wait_for_destroy_queue();
+		obs_shutdown();
+		configs.reloadConfig();
+		configs.setAppdataPath(previousDirectory);
+#ifdef __APPLE__
+		g_util_osx = previousPlatform;
+#endif
+	}
+
+private:
+	ScopedTempDir directory;
+	ConfigManager &configs = ConfigManager::getInstance();
+	std::string previousDirectory;
+#ifdef __APPLE__
+	UtilInt platform;
+	UtilInt *previousPlatform = g_util_osx;
+#endif
+};
+
+TEST_CASE("Legacy recording reports an empty folder before reserving a filename", "[file-output]")
+{
+	RecordingWithoutPlugins setup;
+	auto *config = ConfigManager::getInstance().getBasic();
+	for (bool simple : {true, false}) {
+		const char *section = simple ? "SimpleOutput" : "AdvOut";
+		config_set_string(config, section, simple ? "FilePath" : "RecFilePath", "");
+		config_set_string(config, section, "RecFormat", "hybrid_mp4");
+		const char *error = OBS_service::updateFfmpegOutput(simple, nullptr);
+		REQUIRE(error);
+		CHECK_THAT(std::string(error), ContainsSubstring("recording folder"));
+	}
+}
+
+TEST_CASE("A missing Hybrid writer sends one recording error and preserves the saved format", "[file-output][hybrid]")
+{
+	RecordingWithoutPlugins setup;
+	auto *config = ConfigManager::getInstance().getBasic();
+	REQUIRE(config);
+	for (const char *mode : {"Simple", "Advanced"}) {
+		const char *section = strcmp(mode, "Simple") == 0 ? "SimpleOutput" : "AdvOut";
+		config_set_string(config, "Output", "Mode", mode);
+		for (const char *format : {"hybrid_mp4", "hybrid_mov"}) {
+			CAPTURE(mode, format);
+			config_set_string(config, section, "RecFormat", format);
+			std::vector<ipc::value> response;
+			OBS_service::OBS_service_startRecording(nullptr, 0, {}, response);
+			REQUIRE_FALSE(response.empty());
+			CHECK(static_cast<ErrorCode>(response[0].value_union.ui64) == ErrorCode::Error);
+			CHECK(std::string(config_get_string(config, section, "RecFormat")) == format);
+
+			response.clear();
+			OBS_service::Query(nullptr, 0, {}, response);
+			REQUIRE(response.size() == 6);
+			CHECK(response[1].value_str == "recording");
+			CHECK(response[2].value_str == "stop");
+			CHECK(response[3].value_union.i32 == OBS_OUTPUT_ERROR);
+			CHECK_THAT(response[4].value_str, ContainsSubstring("Hybrid"));
+			response.clear();
+			OBS_service::Query(nullptr, 0, {}, response);
+			REQUIRE(response.size() == 1);
+		}
+	}
+}
+
+TEST_CASE("An unavailable replacement writer leaves the previous recording output usable", "[file-output][hybrid]")
+{
+	osn::tests::ObsSetup setup;
+	auto *previous = OBS_service::getRecordingOutput();
+	REQUIRE_FALSE(obs_obj_invalid(previous));
+	CHECK_FALSE(OBS_service::createRecordingOutput("osn-test-unknown-recording-writer"));
+	REQUIRE(OBS_service::getRecordingOutput() == previous);
+	CHECK_FALSE(obs_obj_invalid(previous));
+}
 
 #ifdef WIN32
 // Same layout as REPARSE_DATA_BUFFER's MountPointReparseBuffer, which lives in the DDK headers.
@@ -268,6 +412,42 @@ TEST_CASE("CheckOutputDirectory accepts an ordinary folder", "[file-output]")
 {
 	ScopedTempDir dir;
 	REQUIRE(osn::IFileOutput::CheckOutputDirectory(utf8(dir.path)).empty());
+}
+
+TEST_CASE_METHOD(FilenameOutputs, "FindBestFilename recognizes aliases of a split before the segment exists", "[file-output]")
+{
+	ScopedTempDir dir;
+	REQUIRE(resolve(utf8(dir.path / "first.mp4"), first) == utf8(dir.path / "first.mp4"));
+	const auto filename = std::filesystem::path(u8"\u00c5ngstr\u00f6m_2.mp4");
+	const auto segment = dir.path / filename;
+	REQUIRE(reserveSplit(first, utf8(segment)) == utf8(segment));
+	REQUIRE_FALSE(std::filesystem::exists(segment));
+
+	SECTION("a dot in the directory name")
+	{
+		const auto alias = dir.path / "." / filename;
+		CHECK(resolve(utf8(alias), second, true, true) == utf8(dir.path / "." / u8"\u00c5ngstr\u00f6m_2_2.mp4"));
+	}
+
+	SECTION("Unicode case follows the destination filesystem")
+	{
+		const auto upper = dir.path / u8"\u00c5-probe";
+		std::ofstream(upper).put('x');
+		REQUIRE(std::filesystem::exists(upper));
+		const bool caseInsensitive = std::filesystem::exists(dir.path / u8"\u00e5-probe");
+		const auto alias = dir.path / u8"\u00e5ngstr\u00f6m_2.mp4";
+		CHECK(resolve(utf8(alias), second, true, true) == utf8(caseInsensitive ? dir.path / u8"\u00e5ngstr\u00f6m_2_2.mp4" : alias));
+	}
+
+#ifdef __APPLE__
+	SECTION("a symbolic link to the recording directory")
+	{
+		const auto link = dir.path / "linked";
+		std::filesystem::create_directory_symlink(dir.path, link);
+		dir.links.push_back(link);
+		CHECK(resolve(utf8(link / filename), second, true, true) == utf8(link / u8"\u00c5ngstr\u00f6m_2_2.mp4"));
+	}
+#endif
 }
 
 // On Windows, obs-studio-server links the C runtime statically, so it can't see errno set inside

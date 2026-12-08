@@ -49,6 +49,10 @@ SET(OSN_CLIENT_CORE_SOURCES
     "source/auto-optimizer-client-contract.hpp"
 )
 
+if(WIN32)
+    list(APPEND OSN_CLIENT_CORE_SOURCES "source/virtualcam-registration.cpp" "source/virtualcam-registration.hpp")
+endif()
+
 SET(osn-client_SOURCES
     ${OSN_CLIENT_CORE_SOURCES}
 
@@ -193,6 +197,10 @@ if(BUILD_TESTING)
         "tests/auto-optimizer-client-contract-test.cpp"
         ${OSN_CLIENT_CORE_SOURCES}
     )
+
+    if(WIN32)
+        target_sources(obs_studio_client_unit_tests PRIVATE "tests/virtualcam-registration-test.cpp")
+    endif()
 
     target_include_directories(
         obs_studio_client_unit_tests

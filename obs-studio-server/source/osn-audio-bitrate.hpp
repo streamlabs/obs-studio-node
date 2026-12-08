@@ -18,5 +18,6 @@ int FindClosestAvailableSimpleOpusBitrate(int bitrate);
 
 const std::vector<int> &GetAudioEncoderBitrates(const char *id);
 int FindClosestAvailableAudioBitrate(const char *id, int bitrate);
+int GetSimpleRecordingAudioBitrate(const char *encoderId);
 
 }

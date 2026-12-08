@@ -29,16 +29,13 @@
 #include <sstream>
 #include <string>
 #include <filesystem>
-#include <fstream>
 #include "shared.hpp"
 #include "utility.hpp"
 #include "video.hpp"
 
 #ifdef WIN32
-
+#include "virtualcam-registration.hpp"
 #include <shellapi.h>
-
-#define TOTALBYTES 8192
 #endif
 enum VcamInstalledStatus : uint8_t { NotInstalled = 0, LegacyInstalled = 1, Installed = 2 };
 
@@ -421,23 +418,7 @@ Napi::Value service::OBS_service_installVirtualCamPlugin(const Napi::CallbackInf
 {
 	int errorCode = 0;
 #ifdef WIN32
-	SHELLEXECUTEINFO ShExecInfo = {0};
-	ShExecInfo.cbSize = sizeof(SHELLEXECUTEINFO);
-	ShExecInfo.fMask = SEE_MASK_NOCLOSEPROCESS;
-	ShExecInfo.hwnd = NULL;
-	ShExecInfo.lpVerb = L"runas";
-	ShExecInfo.lpFile = L"regsvr32.exe";
-	ShExecInfo.lpDirectory = NULL;
-	ShExecInfo.nShow = SW_HIDE;
-	ShExecInfo.hInstApp = NULL;
-
-	std::wstring pathToRegFile64 = L"/s /n /i:\"1\" \"" + utfWorkingDir;
-	pathToRegFile64 += L"\\data\\obs-plugins\\win-dshow\\obs-virtualcam-module64.dll\"";
-	ShExecInfo.lpParameters = pathToRegFile64.c_str();
-	ShellExecuteEx(&ShExecInfo);
-	WaitForSingleObject(ShExecInfo.hProcess, INFINITE);
-	CloseHandle(ShExecInfo.hProcess);
-
+	errorCode = virtualcam::install(utfWorkingDir);
 #elif __APPLE__
 	errorCode = g_util_osx->installPlugin();
 #endif
@@ -459,14 +440,14 @@ Napi::Value service::OBS_service_uninstallVirtualCamPlugin(const Napi::CallbackI
 	ShExecInfo.hInstApp = NULL;
 
 	std::wstring pathToRegFile64 = L"/u \"" + utfWorkingDir;
-	pathToRegFile64 += L"\\data\\obs-plugins\\win-dshow\\obs-virtualcam-module64.dll\"";
+	pathToRegFile64 += L"\\core\\win-dshow\\data\\obs-virtualcam-module64.dll\"";
 	ShExecInfo.lpParameters = pathToRegFile64.c_str();
 	ShellExecuteEx(&ShExecInfo);
 	WaitForSingleObject(ShExecInfo.hProcess, INFINITE);
 	CloseHandle(ShExecInfo.hProcess);
 
 	// Check if the 32-bit module exists and uninstall it if it does. This way user does not see an error message from regsvr32
-	std::wstring pathToDLL(L"\\data\\obs-plugins\\win-dshow\\obs-virtualcam-module32.dll");
+	std::wstring pathToDLL(L"\\core\\win-dshow\\data\\obs-virtualcam-module32.dll");
 	std::wstring module32path(utfWorkingDir);
 	module32path += pathToDLL;
 	if (std::filesystem::exists(module32path)) {
@@ -486,56 +467,8 @@ Napi::Value service::OBS_service_uninstallVirtualCamPlugin(const Napi::CallbackI
 Napi::Value service::OBS_service_isVirtualCamPluginInstalled(const Napi::CallbackInfo &info)
 {
 #ifdef WIN32
-	HKEY OpenResult;
-	LONG error;
-
-	const char *prefix = "CLSID\\{";
-	std::string line = "";
-	std::string guid = "";
-	size_t pos = 0;
-	size_t endPos = 0;
-
-	//open install file and search for the correct GUID
-	std::wstring batPath = utfWorkingDir + L"\\data\\obs-plugins\\win-dshow\\virtualcam-install.bat";
-	std::ifstream batFile(batPath.c_str());
-	if (batFile.is_open()) {
-		while (std::getline(batFile, line)) {
-			pos = line.find(prefix);
-			if (pos != std::string::npos) {
-				pos += strlen(prefix);
-				endPos = line.find("}");
-				guid = line.substr(pos, endPos - pos);
-				guid.insert(0, prefix);
-				guid.append("}");
-				break;
-			}
-		}
-		batFile.close();
-	}
-
-	std::wstring wideGUID(from_utf8_to_utf16_wide(guid.c_str()));
-	error = RegOpenKeyEx(HKEY_CLASSES_ROOT, wideGUID.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &OpenResult);
-	if (error != ERROR_SUCCESS) {
-		return Napi::Number::New(info.Env(), VcamInstalledStatus::NotInstalled);
-	}
-
-	DWORD dwRet = 0;
-	TCHAR buf[TOTALBYTES] = {0};
-	DWORD dwBufSize = sizeof(buf);
-	error = RegOpenKeyEx(HKEY_CLASSES_ROOT, wideGUID.c_str(), 0, KEY_READ | KEY_QUERY_VALUE, &OpenResult);
-	if (error == ERROR_SUCCESS && OpenResult) {
-		dwRet = RegQueryValueExW(OpenResult, TEXT(""), NULL, NULL, (LPBYTE)buf, &dwBufSize);
-		if (dwRet == ERROR_SUCCESS) {
-			std::wstring fileName = std::wstring(buf);
-			fileName = fileName.substr(fileName.find_last_of(L"/\\") + 1);
-			if (fileName.compare(L"obs-virtualsource.dll") == 0)
-				return Napi::Number::New(info.Env(), VcamInstalledStatus::LegacyInstalled);
-			else
-				return Napi::Number::New(info.Env(), VcamInstalledStatus::Installed);
-		}
-	}
-
-	return Napi::Number::New(info.Env(), VcamInstalledStatus::NotInstalled);
+	const bool installed = virtualcam::isInstalled(utfWorkingDir);
+	return Napi::Number::New(info.Env(), installed ? VcamInstalledStatus::Installed : VcamInstalledStatus::NotInstalled);
 #elif __APPLE__
 	bool isInstalled = g_util_osx->isPluginInstalled();
 	return Napi::Number::New(info.Env(), isInstalled ? VcamInstalledStatus::Installed : VcamInstalledStatus::NotInstalled);

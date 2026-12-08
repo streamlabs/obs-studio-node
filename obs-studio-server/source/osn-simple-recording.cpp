@@ -18,6 +18,7 @@
 
 #include "osn-simple-recording.hpp"
 #include "osn-audio-encoder.hpp"
+#include "osn-audio-bitrate.hpp"
 #include "osn-service.hpp"
 #include "osn-error.hpp"
 #include "shared.hpp"
@@ -312,6 +313,20 @@ static void UpdateRecordingSettings_crf(enum osn::RecQuality quality, osn::Simpl
 	obs_data_release(settings);
 }
 
+static void SetDefaultRecordingAudioBitrate(obs_encoder_t *encoder)
+{
+	if (!encoder)
+		return;
+	const char *id = obs_encoder_get_id(encoder);
+	const char *codec = obs_get_encoder_codec(id);
+	if (!codec || (strcmp(codec, "aac") != 0 && strcmp(codec, "opus") != 0))
+		return;
+
+	OBSDataAutoRelease settings = obs_encoder_get_settings(encoder);
+	if (!obs_data_has_user_value(settings, "bitrate"))
+		obs_data_set_default_int(settings, "bitrate", osn::GetSimpleRecordingAudioBitrate(id));
+}
+
 void osn::SimpleRecording::UpdateEncoders()
 {
 	if (videoEncoder && obs_encoder_active(videoEncoder))
@@ -334,16 +349,12 @@ void osn::SimpleRecording::UpdateEncoders()
 		}
 		break;
 	}
-	case RecQuality::HighQuality: {
-		if (!videoEncoder)
-			return;
-		UpdateRecordingSettings_crf(RecQuality::HighQuality, this);
-		break;
-	}
+	case RecQuality::HighQuality:
 	case RecQuality::HigherQuality: {
 		if (!videoEncoder)
 			return;
-		UpdateRecordingSettings_crf(RecQuality::HigherQuality, this);
+		UpdateRecordingSettings_crf(quality, this);
+		SetDefaultRecordingAudioBitrate(audioEncoder);
 		break;
 	}
 	default: {
@@ -359,22 +370,13 @@ void osn::ISimpleRecording::Start(void *data, const int64_t id, const std::vecto
 		PRETTY_ERROR_RETURN(ErrorCode::InvalidReference, "Simple recording reference is not valid.");
 	}
 
-	const char *ffmpegMuxer = "ffmpeg_muxer";
-	if (!recording->GetOutput() || strcmp(obs_output_get_id(recording->GetOutput()), ffmpegMuxer) == 0)
-		recording->CreateOutput("ffmpeg_muxer", "recording");
-
-	if (!recording->GetOutput()) {
-		PRETTY_ERROR_RETURN(ErrorCode::InvalidReference, "Error while creating the recording output.");
+	const bool lossless = recording->quality == RecQuality::Lossless;
+	if (const char *error = recording->PrepareOutput(lossless ? "ffmpeg_output" : RecordingOutputId(recording->format))) {
+		PRETTY_ERROR_RETURN(ErrorCode::InvalidReference, error);
 	}
 
-	std::string format = recording->format;
-	std::string pathProperty = "path";
-
-	if (recording->quality == RecQuality::Lossless) {
-		recording->CreateOutput("ffmpeg_output", "recording");
+	if (lossless) {
 		LoadLosslessPreset(recording);
-		format = "avi";
-		pathProperty = "url";
 	} else {
 		recording->UpdateEncoders();
 
@@ -407,6 +409,10 @@ void osn::ISimpleRecording::Start(void *data, const int64_t id, const std::vecto
 		obs_output_set_video_encoder(recording->GetOutput(), recording->videoEncoder);
 	}
 
+	if (!EncoderUtils::recordingSupportsAttachedCodecs(recording->GetOutput())) {
+		PRETTY_ERROR_RETURN(ErrorCode::CriticalError, "The selected audio or video codec is not supported by the recording format.");
+	}
+
 	if (!recording->path.size()) {
 		PRETTY_ERROR_RETURN(ErrorCode::InvalidReference, "Invalid recording path.");
 	}
@@ -422,18 +428,19 @@ void osn::ISimpleRecording::Start(void *data, const int64_t id, const std::vecto
 	if (lastChar != '/' && lastChar != '\\')
 		path += "/";
 
-	path += GenerateSpecifiedFilename(format, recording->noSpace, recording->DecoratedFileFormat(), recording->GetCanvas());
+	path += GenerateSpecifiedFilename(lossless ? "avi" : RecordingExtension(recording->format), recording->noSpace, recording->DecoratedFileFormat(),
+					  recording->GetCanvas());
 
-	FindBestFilename(path, recording->noSpace, recording, recording->overwrite);
+	if (!FindBestFilename(path, recording->noSpace, recording->GetOutput(), recording->overwrite)) {
+		PRETTY_ERROR_RETURN(ErrorCode::InvalidReference, "Recording is already active.");
+	}
 
 	obs_data_t *settings = obs_data_create();
-	obs_data_set_string(settings, pathProperty.c_str(), path.c_str());
+	obs_data_set_string(settings, lossless ? "url" : "path", path.c_str());
 	obs_data_set_string(settings, "muxer_settings", recording->muxerSettings.c_str());
+	recording->ConfigureRecFileSplitting(settings);
 	obs_output_update(recording->GetOutput(), settings);
 	obs_data_release(settings);
-
-	if (recording->enableFileSplit)
-		recording->ConfigureRecFileSplitting();
 
 	blog(LOG_INFO, "Start Recording using %s encoder.", obs_encoder_get_id(recording->videoEncoder));
 
@@ -503,10 +510,8 @@ obs_encoder_t *osn::ISimpleRecording::CreateLegacyVideoEncoder()
 
 obs_encoder_t *osn::ISimpleRecording::CreateLegacyAudioEncoder()
 {
-	obs_data_t *audioEncSettings = obs_data_create();
-	obs_data_set_int(audioEncSettings, "bitrate", 192); // Hardcoded default value
-	obs_encoder_t *audioEncoder = obs_audio_encoder_create("ffmpeg_aac", "audio-encoder", audioEncSettings, 0, nullptr);
-	obs_data_release(audioEncSettings);
+	obs_encoder_t *audioEncoder = obs_audio_encoder_create("ffmpeg_aac", "audio-encoder", nullptr, 0, nullptr);
+	SetDefaultRecordingAudioBitrate(audioEncoder);
 
 	osn::AudioEncoder::Manager::GetInstance().allocate(audioEncoder);
 
