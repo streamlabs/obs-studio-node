@@ -24,9 +24,16 @@
 #include <util/platform.h>
 #include <algorithm>
 #include <cerrno>
+#include <filesystem>
 #include <mutex>
-#ifdef __APPLE__
+#include <set>
+#include <unordered_map>
+#ifdef _WIN32
+#include <windows.h>
+#elif defined(__APPLE__)
+#include "util-osx.hpp"
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 const char *osn::RecordingOutputId(const std::string &format)
@@ -77,56 +84,114 @@ std::string osn::RecordingExtension(const std::string &format)
 	return format;
 }
 
-// Serialises resolve-and-claim against the release in OnOutputStopped(). Start() runs on an IPC
-// worker thread and the release on libobs' capture thread, and the check-then-set has to be atomic
-// as a unit -- the manager's own lock is dropped when for_each returns, so it is not enough.
-static std::mutex s_filenameClaimMutex;
+namespace fs = std::filesystem;
 
-// Windows paths are case-insensitive and accept either separator, so compare on a folded key while
-// the claim itself keeps the exact string the muxer was given. Elsewhere the comparison is exact:
-// on POSIX a backslash is an ordinary filename character, so folding it into a separator would make
-// two different files look like one.
-static std::string claim_key(const std::string &path)
-{
-#ifdef WIN32
-	std::string key = path;
-	std::replace(key.begin(), key.end(), '\\', '/');
-	std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return (char)tolower(c); });
-	return key;
+struct RecordingPathKey {
+	fs::path path;
+	bool caseSensitive;
+
+	bool operator<(const RecordingPathKey &other) const
+	{
+		if (caseSensitive != other.caseSensitive)
+			return caseSensitive < other.caseSensitive;
+#ifdef _WIN32
+		return CompareStringOrdinal(path.c_str(), -1, other.path.c_str(), -1, !caseSensitive) == CSTR_LESS_THAN;
 #else
-	return path;
+		return path < other.path;
+#endif
+	}
+};
+
+static fs::path recording_path(const std::string &utf8)
+{
+#ifdef _WIN32
+	std::wstring wide(utf8.size() + 1, L'\0');
+	wide.resize(os_utf8_to_wcs(utf8.c_str(), utf8.size(), wide.data(), wide.size()));
+	return wide;
+#else
+	return utf8;
 #endif
 }
 
-// Caller must hold s_filenameClaimMutex.
-static bool path_claimed_by_other(const std::string &candidate, const osn::FileOutput *owner)
+struct RecordingDirectory {
+	fs::path identity;
+	bool caseSensitive;
+
+	RecordingPathKey fileKey(const std::string &name) const
+	{
+#ifdef __APPLE__
+		return {identity / recordingFilenameKey(name, caseSensitive), caseSensitive};
+#else
+		return {identity / recording_path(name), caseSensitive};
+#endif
+	}
+};
+
+// The file may not exist until after the callback returns. Its directory already exists,
+// so directory aliases can be identified without opening or creating the recording.
+static RecordingDirectory recording_directory(const std::string &path)
 {
-	const std::string wanted = claim_key(candidate);
-	bool claimed = false;
-
-	osn::IFileOutput::Manager::GetInstance().for_each([&](osn::FileOutput *output) {
-		// Idle outputs, replay buffers (which never claim) and GetLegacySettings' throwaway
-		// objects all carry an empty claim.
-		if (claimed || !output || output == owner || output->claimedFilePath.empty())
-			return;
-
-		if (claim_key(output->claimedFilePath) == wanted)
-			claimed = true;
-	});
-
-	return claimed;
+	fs::path directory = recording_path(path.empty() ? "." : path);
+	if (!directory.has_filename() && directory != directory.root_path())
+		directory = directory.parent_path();
+#ifdef _WIN32
+	HANDLE handle = CreateFileW(directory.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+				    FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+	if (handle != INVALID_HANDLE_VALUE) {
+		BY_HANDLE_FILE_INFORMATION info{};
+		FILE_CASE_SENSITIVE_INFO sensitivity{};
+		const bool sensitive = GetFileInformationByHandleEx(handle, FileCaseSensitiveInfo, &sensitivity, sizeof(sensitivity)) &&
+				       (sensitivity.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR);
+		const bool identified = GetFileInformationByHandle(handle, &info) && (info.nFileIndexHigh || info.nFileIndexLow);
+		CloseHandle(handle);
+		if (identified)
+			return {std::to_string(info.dwVolumeSerialNumber) + ":" + std::to_string(info.nFileIndexHigh) + ":" +
+					std::to_string(info.nFileIndexLow),
+				sensitive};
+	}
+	const bool caseSensitive = false;
+#elif defined(__APPLE__)
+	const bool caseSensitive = pathconf(directory.c_str(), _PC_CASE_SENSITIVE) > 0;
+	struct stat info;
+	if (stat(directory.c_str(), &info) == 0)
+		return {std::to_string(info.st_dev) + ":" + std::to_string(info.st_ino), caseSensitive};
+#else
+	const bool caseSensitive = true;
+#endif
+	std::error_code error;
+	auto absolute = fs::absolute(directory, error);
+	return {error ? directory : absolute.lexically_normal(), caseSensitive};
 }
 
-void osn::IFileOutput::FindBestFilename(std::string &strPath, bool noSpace, FileOutput *owner, bool allowOverwrite)
-{
-	std::lock_guard<std::mutex> lock(s_filenameClaimMutex);
+struct RecordingFiles {
+	bool noSpace;
+	std::set<RecordingPathKey> paths;
+};
 
+// Both the legacy recording API and the factories reserve paths here. A native writer owns
+// every segment until its terminal stop, even if an OSN wrapper is replaced during finalization.
+static std::mutex s_filenameClaimMutex;
+static std::unordered_map<obs_output_t *, RecordingFiles> s_recordingFiles;
+
+static bool path_is_claimed(const RecordingPathKey &key)
+{
+	return std::any_of(s_recordingFiles.begin(), s_recordingFiles.end(), [&](const auto &entry) { return entry.second.paths.contains(key); });
+}
+
+// Called under s_filenameClaimMutex by the IPC start path and the muxer's pre-open split signal.
+static std::string reserve_filename(const std::string &strPath, RecordingFiles &files, bool allowOverwrite)
+{
 	// Insert before the extension, or at the very end when there is none. Only the final component
 	// counts: a dot in a directory name is not an extension. An extensionless name is reachable --
 	// osn_generate_formatted_filename() appends the extension and then truncates the whole thing to
 	// 255 bytes -- and giving up there would hand two live outputs the same path.
+#ifdef _WIN32
 	const size_t sep = strPath.find_last_of("/\\");
+#else
+	const size_t sep = strPath.find_last_of('/');
+#endif
 	const size_t nameStart = (sep == std::string::npos) ? 0 : sep + 1;
+	const auto directory = recording_directory(strPath.substr(0, nameStart));
 	const size_t dot = strPath.find_last_of('.');
 	const size_t insertAt = (dot != std::string::npos && dot > nameStart) ? dot : strPath.size();
 
@@ -136,35 +201,73 @@ void osn::IFileOutput::FindBestFilename(std::string &strPath, bool noSpace, File
 
 	for (;;) {
 		const bool onDisk = !allowOverwrite && os_file_exists(candidate.c_str());
-		const bool heldByPeer = path_claimed_by_other(candidate, owner);
+		auto key = directory.fileKey(candidate.substr(nameStart));
+		const bool claimed = path_is_claimed(key);
 
-		if (!onDisk && !heldByPeer)
+		if (!onDisk && !claimed) {
+			files.paths.insert(std::move(key));
 			break;
-		if (heldByPeer)
+		}
+		if (claimed && !files.paths.contains(key))
 			blockedByLiveOutput = true;
 
-		std::string numStr = noSpace ? "_" : " (";
+		std::string numStr = files.noSpace ? "_" : " (";
 		numStr += std::to_string(num++);
-		if (!noSpace)
+		if (!files.noSpace)
 			numStr += ")";
 
 		candidate = strPath;
 		candidate.insert(insertAt, numStr);
 	}
 
-	// Stepping over a file left on disk is ordinary and stays quiet. Stepping over a path another
-	// running output holds is not: it means a client pointed two outputs at one file -- dual output
-	// without distinct prefix/suffix, most likely -- and got a name it did not ask for.
 	if (blockedByLiveOutput)
-		blog(LOG_WARNING, "Recording path '%s' is in use by another active output, writing to '%s' instead.", strPath.c_str(), candidate.c_str());
+		blog(LOG_WARNING, "Recording path '%s' is already reserved, writing to '%s' instead.", strPath.c_str(), candidate.c_str());
 
-	strPath = candidate;
+	return candidate;
+}
 
-	// Never move the claim of an output that is already running. A duplicate start() resolves a
-	// fresh name -- the timestamp has moved on -- but obs_output_start() then refuses and the muxer
-	// stays on its original file. Reassigning here would unclaim the file actually being written.
-	if (owner && !obs_output_active(owner->GetOutput()))
-		owner->claimedFilePath = strPath;
+static void recording_stopped(void *owner, calldata_t *)
+{
+	osn::IFileOutput::ReleaseFilenames(static_cast<obs_output_t *>(owner));
+}
+
+static void resolve_recording_split(void *owner, const char *signal, calldata_t *params)
+{
+	if (strcmp(signal, "resolve_split_file") != 0)
+		return;
+	const char *proposed = calldata_string(params, "proposed_file");
+	if (!proposed || !*proposed)
+		return;
+	std::lock_guard<std::mutex> lock(s_filenameClaimMutex);
+	auto recording = s_recordingFiles.find(static_cast<obs_output_t *>(owner));
+	if (recording == s_recordingFiles.end())
+		return;
+	const std::string path = reserve_filename(proposed, recording->second, calldata_bool(params, "allow_overwrite"));
+	calldata_set_string(params, "resolved_file", path.c_str());
+}
+
+bool osn::IFileOutput::FindBestFilename(std::string &strPath, bool noSpace, obs_output_t *owner, bool allowOverwrite)
+{
+	if (!owner)
+		return false;
+	auto *handler = obs_output_get_signal_handler(owner);
+	signal_handler_connect(handler, "stop", recording_stopped, owner);
+	// The split signal is optional in older obs-outputs. Its listener must not reference
+	// the OSN wrapper, which can go away before the native output finishes stopping.
+	signal_handler_connect_global(handler, resolve_recording_split, owner);
+
+	std::lock_guard<std::mutex> lock(s_filenameClaimMutex);
+	auto [recording, inserted] = s_recordingFiles.try_emplace(owner, RecordingFiles{noSpace, {}});
+	if (!inserted)
+		return false;
+	strPath = reserve_filename(strPath, recording->second, allowOverwrite);
+	return true;
+}
+
+void osn::IFileOutput::ReleaseFilenames(obs_output_t *owner)
+{
+	std::lock_guard<std::mutex> lock(s_filenameClaimMutex);
+	s_recordingFiles.erase(owner);
 }
 
 std::string osn::IFileOutput::CheckOutputDirectory(const std::string &path)
@@ -199,10 +302,9 @@ std::string osn::IFileOutput::CheckOutputDirectory(const std::string &path)
 	}
 }
 
-void osn::FileOutput::OnOutputStopped()
+void osn::FileOutput::OnStartFailed()
 {
-	std::lock_guard<std::mutex> lock(s_filenameClaimMutex);
-	claimedFilePath.clear();
+	IFileOutput::ReleaseFilenames(GetOutput());
 }
 
 void osn::IFileOutput::Register(ipc::server &srv)

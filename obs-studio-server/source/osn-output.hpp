@@ -68,9 +68,7 @@ public:
 	bool IsActive() const { return m_active; }
 
 protected:
-	// Runs once per stop, from the libobs "stop" signal and from the StartOutput()
-	// failure path. Called on libobs' capture thread, so keep it short.
-	virtual void OnOutputStopped() {}
+	virtual void OnStartFailed() {}
 
 private:
 	friend void OutputSignalCallback(void *data, calldata_t *params);

@@ -431,7 +431,9 @@ void osn::ISimpleRecording::Start(void *data, const int64_t id, const std::vecto
 	path += GenerateSpecifiedFilename(lossless ? "avi" : RecordingExtension(recording->format), recording->noSpace, recording->DecoratedFileFormat(),
 					  recording->GetCanvas());
 
-	FindBestFilename(path, recording->noSpace, recording, recording->overwrite);
+	if (!FindBestFilename(path, recording->noSpace, recording->GetOutput(), recording->overwrite)) {
+		PRETTY_ERROR_RETURN(ErrorCode::InvalidReference, "Recording is already active.");
+	}
 
 	obs_data_t *settings = obs_data_create();
 	obs_data_set_string(settings, lossless ? "url" : "path", path.c_str());

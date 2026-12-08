@@ -40,7 +40,7 @@ public:
 	virtual ~FileOutput() {}
 
 protected:
-	void OnOutputStopped() override;
+	void OnStartFailed() override;
 
 public:
 	std::string path;
@@ -49,10 +49,6 @@ public:
 	bool overwrite;
 	bool noSpace;
 	std::string muxerSettings;
-
-	// Full resolved path this output is recording to, empty while idle. Guarded by the
-	// claim mutex in osn-file-output.cpp; read it through that, not directly.
-	std::string claimedFilePath;
 };
 
 class IFileOutput {
@@ -98,7 +94,9 @@ public:
 	// (or "_2" when noSpace) as needed, and records the result against owner. allowOverwrite
 	// suppresses the on-disk check only -- a path held by another running output is never
 	// reused, because two muxers on one file corrupt it whatever the overwrite setting says.
-	static void FindBestFilename(std::string &strPath, bool noSpace, FileOutput *owner, bool allowOverwrite);
+	// Returns false when that writer already has a recording in progress.
+	static bool FindBestFilename(std::string &strPath, bool noSpace, obs_output_t *owner, bool allowOverwrite);
+	static void ReleaseFilenames(obs_output_t *owner);
 
 	// Returns an empty string if path is an existing directory that passes os_is_path_safe,
 	// otherwise a message naming path and the reason it was rejected.

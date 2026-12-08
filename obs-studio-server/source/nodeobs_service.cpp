@@ -1767,7 +1767,8 @@ bool OBS_service::startRecording(void)
 			useStreamEncoder = updateRecordingEncoders(isSimpleMode, StreamServiceId::Main);
 		}
 	}
-	updateFfmpegOutput(isSimpleMode, recordingOutput);
+	if (const char *error = updateFfmpegOutput(isSimpleMode, recordingOutput))
+		return failRecordingStart(error);
 
 	obs_output_set_video_encoder(recordingOutput, useStreamEncoder ? videoStreamingEncoder[0] : videoRecordingEncoder);
 	if (isSimpleMode) {
@@ -1795,6 +1796,8 @@ bool OBS_service::startRecording(void)
 	}
 	outdated_driver_error::instance()->set_active(false);
 	if (!isRecording) {
+		if (!obs_output_active(recordingOutput))
+			osn::IFileOutput::ReleaseFilenames(recordingOutput);
 		const auto driverError = outdated_driver_error::instance()->get_error();
 		if (!driverError.empty())
 			return failRecordingStart(driverError, OBS_OUTPUT_OUTDATED_DRIVER);
@@ -1976,7 +1979,7 @@ bool OBS_service::startReplayBuffer(void)
 		rpUsesRec = true;
 	}
 
-	updateFfmpegOutput(isSimpleMode, replayBufferOutput);
+	const char *pathError = updateFfmpegOutput(isSimpleMode, replayBufferOutput);
 	updateReplayBufferOutput(isSimpleMode, useStreamEncoder);
 
 	obs_output_set_video_encoder(replayBufferOutput, useStreamEncoder ? videoStreamingEncoder[0] : videoRecordingEncoder);
@@ -1997,7 +2000,9 @@ bool OBS_service::startReplayBuffer(void)
 	     useStreamEncoder ? obs_encoder_get_id(videoStreamingEncoder[0]) : obs_encoder_get_id(videoRecordingEncoder));
 
 	outdated_driver_error::instance()->set_active(true);
-	bool result = obs_output_start(replayBufferOutput);
+	if (pathError)
+		obs_output_set_last_error(replayBufferOutput, pathError);
+	bool result = !pathError && obs_output_start(replayBufferOutput);
 	outdated_driver_error::instance()->set_active(false);
 	if (!result) {
 		SignalInfo signal = SignalInfo("replay-buffer", "stop");
@@ -2273,7 +2278,7 @@ bool OBS_service::isTwitchStream(StreamServiceId serviceId)
 	return result;
 }
 
-void OBS_service::updateFfmpegOutput(bool isSimpleMode, obs_output_t *output)
+const char *OBS_service::updateFfmpegOutput(bool isSimpleMode, obs_output_t *output)
 {
 	const char *path;
 	std::string format;
@@ -2297,17 +2302,14 @@ void OBS_service::updateFfmpegOutput(bool isSimpleMode, obs_output_t *output)
 		noSpace = config_get_bool(ConfigManager::getInstance().getBasic(), "AdvOut", "RecFileNameWithoutSpace");
 	}
 	format = osn::RecordingExtension(format);
-	std::string initialPath;
-	if (path != nullptr) {
-		initialPath = path;
-	}
+	if (!path || !*path)
+		return "Choose a recording folder in Settings.";
 
 	if (fileNameFormat == NULL) {
 		fileNameFormat = "%CCYY-%MM-%DD %hh-%mm-%ss";
 	}
 
-	std::string strPath;
-	strPath += initialPath;
+	std::string strPath(path);
 
 	char lastChar = strPath.back();
 	if (lastChar != '/' && lastChar != '\\')
@@ -2316,8 +2318,12 @@ void OBS_service::updateFfmpegOutput(bool isSimpleMode, obs_output_t *output)
 	if (fileNameFormat != NULL && format.size())
 		strPath += GenerateSpecifiedFilename(ffmpegOutput ? "avi" : format.c_str(), noSpace, fileNameFormat, base_canvas);
 
-	if (!overwriteIfExists)
+	if (output == recordingOutput) {
+		if (!osn::IFileOutput::FindBestFilename(strPath, noSpace, output, overwriteIfExists))
+			return "Recording is already active.";
+	} else if (!overwriteIfExists) {
 		FindBestFilename(strPath, noSpace);
+	}
 
 	if (strPath.size() > 0) {
 		obs_data_t *settings = obs_data_create();
@@ -2353,6 +2359,7 @@ void OBS_service::updateFfmpegOutput(bool isSimpleMode, obs_output_t *output)
 		obs_output_update(output, settings);
 		obs_data_release(settings);
 	}
+	return nullptr;
 }
 
 void OBS_service::updateRecordingAudioTracks()

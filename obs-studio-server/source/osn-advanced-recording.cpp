@@ -310,7 +310,9 @@ void osn::IAdvancedRecording::Start(void *data, const int64_t id, const std::vec
 
 	path += GenerateSpecifiedFilename(RecordingExtension(recording->format), recording->noSpace, recording->DecoratedFileFormat(), recording->GetCanvas());
 
-	FindBestFilename(path, recording->noSpace, recording, recording->overwrite);
+	if (!FindBestFilename(path, recording->noSpace, recording->GetOutput(), recording->overwrite)) {
+		PRETTY_ERROR_RETURN(ErrorCode::InvalidReference, "Recording is already active.");
+	}
 
 	obs_data_t *settings = obs_data_create();
 	obs_data_set_string(settings, "path", path.c_str());

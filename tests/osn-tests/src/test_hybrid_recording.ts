@@ -100,20 +100,14 @@ describe('Hybrid recording', function () {
             recording.splitType = split;
             recording.splitTime = 1;
         }
-        recording.start();
-        const started = await obs.getNextSignalInfo(EOBSOutputType.Recording, EOBSOutputSignal.Start);
-        expect(started.signal, started.error).to.equal(EOBSOutputSignal.Start);
-        try {
+        await withRecording(recording, async () => {
             await waitForFrames(36);
             if (split !== null) {
                 if (split === osn.ERecSplitType.Manual) recording.splitFile();
                 await waitForFile(second, 15000);
                 await waitForFrames(18);
             }
-        } finally {
-            recording.stop();
-            await expectRecordingFinished();
-        }
+        });
         expect(path.normalize(recording.lastFile())).to.equal(split !== null ? second : first);
         checkFile(first, extension, hybrid, bFrames);
         if (split !== null) checkFile(second, extension, hybrid, bFrames);
@@ -126,6 +120,22 @@ describe('Hybrid recording', function () {
             .find(group => group.parameters.some(field => field.name === 'RecFormat'));
         return group.parameters.find(field => field.name === 'RecFormat')
             .values.map(option => option[Object.keys(option)[0]]);
+    }
+
+    async function startRecording(start: () => void) {
+        start();
+        const started = await obs.getNextSignalInfo(EOBSOutputType.Recording, EOBSOutputSignal.Start);
+        expect(started.signal, started.error).to.equal(EOBSOutputSignal.Start);
+    }
+
+    async function withRecording(recording: Pick<osn.IRecording, 'start' | 'stop'>, run: () => Promise<void>) {
+        await startRecording(() => recording.start());
+        try {
+            await run();
+        } finally {
+            recording.stop();
+            await expectRecordingFinished();
+        }
     }
 
     // CI exports its pinned OBS package independently of the recording capability under test.
@@ -181,6 +191,121 @@ describe('Hybrid recording', function () {
         }
     });
 
+    function collisionRecording(api: 'factory' | 'legacy', format: osn.ERecordingFormat, name: string, split: boolean) {
+        if (api === 'legacy') {
+            const output = EOBSSettingsCategories.Output;
+            obs.setSetting(output, 'Mode', 'Advanced');
+            obs.setSetting(output, 'Encoder', 'obs_x264');
+            obs.setSetting(output, 'RecEncoder', 'none');
+            obs.setSetting(output, 'RecFilePath', directory);
+            obs.setSetting(output, 'RecFormat', format);
+            obs.setSetting(output, 'RecFileNameWithoutSpace', true);
+            obs.setSetting(output, 'RecSplitFile', split);
+            if (split) obs.setSetting(output, 'RecSplitFileType', 'Manual');
+            obs.setSetting(EOBSSettingsCategories.Advanced, 'FilenameFormatting', name);
+            obs.setSetting(EOBSSettingsCategories.Advanced, 'OverwriteIfExists', true);
+            obs.connectOutputSignals();
+            return {
+                start: () => osn.NodeObs.OBS_service_startRecording(),
+                stop: () => osn.NodeObs.OBS_service_stopRecording(),
+                splitFile: () => osn.NodeObs.OBS_service_splitFile(),
+                lastFile: () => osn.NodeObs.OBS_service_getLastRecording() as string,
+            };
+        }
+        const recording = osn.AdvancedRecordingFactory.create();
+        const encoder = osn.VideoEncoderFactory.create('obs_x264', `collision-${format}-${name}`, {
+            preset: 'veryfast', keyint_sec: 1,
+        });
+        recording.video = obs.defaultVideoContext;
+        recording.videoEncoder = encoder;
+        recording.useStreamEncoders = false;
+        recording.mixer = 1;
+        recording.path = directory;
+        recording.format = format;
+        recording.fileFormat = name;
+        recording.overwrite = true;
+        recording.noSpace = true;
+        recording.enableFileSplit = split;
+        recording.splitType = osn.ERecSplitType.Manual;
+        recording.signalHandler = signal => obs.signals.push(signal);
+        return {
+            start: () => recording.start(),
+            stop: () => recording.stop(),
+            splitFile: () => recording.splitFile(),
+            lastFile: () => recording.lastFile(),
+            release: () => { osn.AdvancedRecordingFactory.destroy(recording); encoder.release(); },
+        };
+    }
+
+    for (const [format, extension, ownerApi, peerApi] of [
+        [osn.ERecordingFormat.HybridMP4, 'mp4', 'factory', 'factory'],
+        [osn.ERecordingFormat.HybridMOV, 'mov', 'factory', 'factory'],
+        [osn.ERecordingFormat.HybridMP4, 'mp4', 'legacy', 'factory'],
+        [osn.ERecordingFormat.HybridMOV, 'mov', 'factory', 'legacy'],
+    ] as const) {
+        it(`Protects an active split Hybrid ${extension} segment from overwrite (${ownerApi} then ${peerApi})`, async () => {
+            osn.AudioTrackFactory.setAtIndex(osn.AudioTrackFactory.create(160, 'collision-audio'), 1);
+            const owner = collisionRecording(ownerApi, format, 'clip', true);
+            const peer = collisionRecording(peerApi, format, 'clip_2', false);
+            const first = path.join(directory, `clip.${extension}`);
+            const second = path.join(directory, `clip_2.${extension}`);
+            async function recordPeer() {
+                await withRecording(peer, () => waitForFrames(36));
+                return path.normalize(peer.lastFile());
+            }
+
+            try {
+                let completedSegment: Buffer;
+                let peerFile: string;
+                await withRecording(owner, async () => {
+                    await waitForFrames(36);
+                    owner.splitFile();
+                    await waitForFile(second, 15000);
+                    completedSegment = fs.readFileSync(first);
+                    peerFile = await recordPeer();
+                });
+                expect(path.normalize(owner.lastFile())).to.equal(second);
+                expect(peerFile, 'The peer must get its own file').to.equal(path.join(directory, `clip_2_2.${extension}`));
+                expect(fs.readFileSync(first).equals(completedSegment), 'Completed segment was modified').to.be.true;
+                for (const file of [first, second, peerFile]) checkFile(file, extension, true, false);
+
+                expect(await recordPeer(), 'The stopped owner releases its filename').to.equal(second);
+                checkFile(second, extension, true, false);
+            } finally {
+                peer.release?.();
+                owner.release?.();
+            }
+        });
+    }
+
+    it('Protects a Hybrid recording when an ordinary MP4 with the same filename splits', async () => {
+        osn.AudioTrackFactory.setAtIndex(osn.AudioTrackFactory.create(160, 'collision-audio'), 1);
+        const hybrid = collisionRecording('factory', osn.ERecordingFormat.HybridMP4, 'clip', false);
+        const ordinary = collisionRecording('factory', osn.ERecordingFormat.MP4, 'clip', true);
+        const first = path.join(directory, 'clip.mp4');
+        const second = path.join(directory, 'clip_2.mp4');
+        const third = path.join(directory, 'clip_3.mp4');
+        try {
+            await withRecording(hybrid, async () => {
+                await withRecording(ordinary, async () => {
+                    await waitForFile(second, 15000);
+                    await waitForFrames(36);
+                    ordinary.splitFile();
+                    await waitForFile(third, 15000);
+                    await waitForFrames(18);
+                });
+            });
+            expect(path.normalize(hybrid.lastFile())).to.equal(first);
+            expect(path.normalize(ordinary.lastFile()), 'The ordinary split must use a third file').to.equal(third);
+            checkFile(first, 'mp4', true, false);
+            checkFile(second, 'mp4', false, false);
+            checkFile(third, 'mp4', false, false);
+        } finally {
+            ordinary.release?.();
+            hybrid.release?.();
+        }
+    });
+
     for (const mode of ['Simple', 'Advanced']) {
         it(`${mode} records the saved Hybrid format through the legacy recording service`, async () => {
             const output = EOBSSettingsCategories.Output;
@@ -196,9 +321,7 @@ describe('Hybrid recording', function () {
                 obs.setSetting(output, 'RecFilePath', directory);
             }
             obs.setSetting(output, 'RecFormat', simple ? 'hybrid_mp4' : 'hybrid_mov');
-            osn.NodeObs.OBS_service_startRecording();
-            const started = await obs.getNextSignalInfo(EOBSOutputType.Recording, EOBSOutputSignal.Start);
-            expect(started.signal, started.error).to.equal(EOBSOutputSignal.Start);
+            await startRecording(() => osn.NodeObs.OBS_service_startRecording());
             try {
                 await waitForFrames(36);
             } finally {

@@ -211,7 +211,7 @@ public:
 	static void updateRecordingAudioTracks(void);
 
 	// Update outputs
-	static void updateFfmpegOutput(bool isSimpleMode, obs_output_t *output);
+	static const char *updateFfmpegOutput(bool isSimpleMode, obs_output_t *output);
 	static void UpdateFFmpegCustomOutput(void);
 	static void updateReplayBufferOutput(bool isSimpleMode, bool useStreamEncoder);
 	static void stopConnectingOutputs();
