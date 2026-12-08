@@ -42,7 +42,9 @@ export const enum ESourceFlags {
 export const enum EMonitoringType {
     None,
     MonitoringOnly,
-    MonitoringAndOutput
+    MonitoringAndOutput,
+    /** Monitoring is off and the source remains excluded from program audio. */
+    MonitoringOnlyDisabled
 }
 
 export const enum EOrderMovement {
@@ -925,7 +927,16 @@ export interface IInput extends ISource {
     syncOffset: ITimeSpec;
     showing: boolean;
     audioMixers: number;
+    /** The current headphone and program routing. Older OBS builds retain MonitoringOnly when MonitoringOnlyDisabled is requested. */
     monitoringType: EMonitoringType;
+    /**
+     * Switches headphone monitoring without changing whether the source is sent to program.
+     * @param enabled Whether to send the source to the monitoring device.
+     * @returns The effective monitoring type. Older OBS builds keep a monitor-only source in MonitoringOnly when disabling it.
+     * @throws {TypeError} If enabled is not a boolean.
+     * @throws {Error} If the input is no longer valid or the IPC call fails.
+     */
+    setMonitoringEnabled(enabled: boolean): EMonitoringType;
     deinterlaceFieldOrder: EDeinterlaceFieldOrder;
     deinterlaceMode: EDeinterlaceMode;
 

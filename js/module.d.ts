@@ -13,7 +13,8 @@ export declare const enum ESourceFlags {
 export declare const enum EMonitoringType {
     None = 0,
     MonitoringOnly = 1,
-    MonitoringAndOutput = 2
+    MonitoringAndOutput = 2,
+    MonitoringOnlyDisabled = 3
 }
 export declare const enum EOrderMovement {
     Up = 0,
@@ -528,6 +529,7 @@ export interface IInput extends ISource {
     showing: boolean;
     audioMixers: number;
     monitoringType: EMonitoringType;
+    setMonitoringEnabled(enabled: boolean): EMonitoringType;
     deinterlaceFieldOrder: EDeinterlaceFieldOrder;
     deinterlaceMode: EDeinterlaceMode;
     duplicate(name?: string, isPrivate?: boolean): IInput;
