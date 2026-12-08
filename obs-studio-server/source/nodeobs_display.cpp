@@ -19,12 +19,17 @@
 #include "nodeobs_display.h"
 #include <iostream>
 #include <map>
+#include <mutex>
 #include <string>
 #include "nodeobs_api.h"
 
 #include <graphics/matrix4.h>
 #include <graphics/vec4.h>
 #include <util/platform.h>
+#if defined(__linux__) || defined(__FreeBSD__)
+#include <X11/Xlib.h>
+#include <obs-nix-platform.h>
+#endif
 
 #define HANDLE_RADIUS 5.0f
 #define HANDLE_DIAMETER 10.0f
@@ -36,6 +41,15 @@ extern std::string currentScene; /* defined in OBS_content.cpp */
 static const uint32_t grayPaddingArea = 10ul;
 std::mutex OBS::Display::m_displayMtx;
 bool OBS::Display::m_dayTheme = false;
+
+
+static std::string display_resource_path(const char *fileName)
+{
+	std::string path = g_moduleDirectory + "/resources/" + fileName;
+	if (os_file_exists(path.c_str()))
+		return path;
+	return g_moduleDirectory + "/bin/resources/" + fileName;
+}
 
 static void RecalculateApectRatioConstrainedSize(uint32_t origW, uint32_t origH, uint32_t sourceW, uint32_t sourceH, int32_t &outX, int32_t &outY,
 						 uint32_t &outW, uint32_t &outH)
@@ -272,6 +286,10 @@ OBS::Display::Display()
 	DisplayWndClass();
 #elif defined(__APPLE__)
 #elif defined(__linux__) || defined(__FreeBSD__)
+	if (m_xDisplay && m_ourWindow) {
+		XMoveResizeWindow(m_xDisplay, m_ourWindow, (int)m_position.first, (int)m_position.second, m_gsInitData.cx, m_gsInitData.cy);
+		XFlush(m_xDisplay);
+	}
 #endif
 
 	m_gsInitData.format = GS_BGRA;
@@ -440,17 +458,17 @@ OBS::Display::Display()
 		// Text
 		m_textVertices = new GS::VertexBuffer(65535);
 		m_textEffect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
-		m_textTexture = gs_texture_create_from_file((g_moduleDirectory + "/resources/roboto.png").c_str());
+		m_textTexture = gs_texture_create_from_file(display_resource_path("roboto.png").c_str());
 		if (!m_textTexture) {
 			throw std::runtime_error("couldn't load roboto font");
 		}
 
 		// Overflow
-		m_overflowNightTexture = gs_texture_create_from_file((g_moduleDirectory + "/resources/overflow-night-mode.png").c_str());
+		m_overflowNightTexture = gs_texture_create_from_file(display_resource_path("overflow-night-mode.png").c_str());
 		if (!m_overflowNightTexture) {
 			throw std::runtime_error("couldn't load the night pattern overflow texture");
 		}
-		m_overflowDayTexture = gs_texture_create_from_file((g_moduleDirectory + "/resources/overflow-day-mode.png").c_str());
+		m_overflowDayTexture = gs_texture_create_from_file(display_resource_path("overflow-day-mode.png").c_str());
 		if (!m_overflowDayTexture) {
 			throw std::runtime_error("couldn't load the day pattern overflow texture");
 		}
@@ -508,6 +526,41 @@ OBS::Display::Display(uint64_t windowHandle, enum obs_video_rendering_mode mode,
 	UINT dpi = GetDpiForWindow(m_ourWindow);
 	blog(LOG_INFO, "[DISPLAY_SCALE] OBS::Display::Display() dpiAwareness: %d; dpi: %u; display: %p", (int)dpiAwareness, dpi, this);
 
+#elif defined(__linux__) || defined(__FreeBSD__)
+	if (obs_get_nix_platform() == OBS_NIX_PLATFORM_WAYLAND)
+		throw std::runtime_error(
+			"native Wayland preview embedding is not supported by obs-studio-node; run the host application in X11/XWayland mode");
+
+	static std::once_flag x11_threads_once;
+	std::call_once(x11_threads_once, [] { XInitThreads(); });
+
+	m_xDisplay = XOpenDisplay(nullptr);
+	if (!m_xDisplay)
+		throw std::runtime_error("unable to open the X11 display");
+
+	m_parentWindow = (Window)windowHandle;
+	XWindowAttributes parent_attrs{};
+	if (!XGetWindowAttributes(m_xDisplay, m_parentWindow, &parent_attrs)) {
+		XCloseDisplay(m_xDisplay);
+		m_xDisplay = nullptr;
+		throw std::runtime_error("invalid X11 parent window");
+	}
+
+	if (m_gsInitData.cx == 0)
+		m_gsInitData.cx = parent_attrs.width > 0 ? (uint32_t)parent_attrs.width : 1;
+	if (m_gsInitData.cy == 0)
+		m_gsInitData.cy = parent_attrs.height > 0 ? (uint32_t)parent_attrs.height : 1;
+
+	m_ourWindow = XCreateSimpleWindow(m_xDisplay, m_parentWindow, 0, 0, m_gsInitData.cx, m_gsInitData.cy, 0, 0, 0);
+	if (!m_ourWindow) {
+		XCloseDisplay(m_xDisplay);
+		m_xDisplay = nullptr;
+		throw std::runtime_error("unable to create the X11 display window");
+	}
+	XMapWindow(m_xDisplay, m_ourWindow);
+	XSync(m_xDisplay, False);
+	m_gsInitData.window.id = (uint32_t)m_ourWindow;
+	m_gsInitData.window.display = m_xDisplay;
 #endif
 	{
 		std::lock_guard lock(m_displayMtx);
@@ -599,6 +652,14 @@ OBS::Display::~Display()
 	if (!answer.m_success) {
 		std::cerr << "OBS::Display::~Display: " << answer.m_errorMessage << std::endl;
 	}
+#elif defined(__linux__) || defined(__FreeBSD__)
+	if (m_xDisplay) {
+		if (m_ourWindow)
+			XDestroyWindow(m_xDisplay, m_ourWindow);
+		XCloseDisplay(m_xDisplay);
+		m_xDisplay = nullptr;
+		m_ourWindow = 0;
+	}
 #endif
 }
 
@@ -635,6 +696,13 @@ void OBS::Display::SetPosition(uint32_t x, uint32_t y)
 	HWND insertAfter = (m_renderAtBottom) ? HWND_BOTTOM : NULL;
 	SetWindowPos(m_ourWindow, insertAfter, m_position.first, m_position.second, m_gsInitData.cx, m_gsInitData.cy,
 		     SWP_NOCOPYBITS | SWP_NOSIZE | SWP_NOACTIVATE);
+#elif defined(__linux__) || defined(__FreeBSD__)
+	m_position.first = x;
+	m_position.second = y;
+	if (m_xDisplay && m_ourWindow) {
+		XMoveWindow(m_xDisplay, m_ourWindow, (int)x, (int)y);
+		XFlush(m_xDisplay);
+	}
 #endif
 }
 
@@ -660,7 +728,7 @@ bool isNewerThanWindows7()
 
 void OBS::Display::setSizeCall(int step)
 {
-	BOOL ret = true;
+	bool ret = true;
 
 #if defined(_WIN32)
 	int use_x, use_y;
@@ -706,6 +774,10 @@ void OBS::Display::setSizeCall(int step)
 	}
 #elif defined(__APPLE__)
 #elif defined(__linux__) || defined(__FreeBSD__)
+	if (m_xDisplay && m_ourWindow) {
+		XMoveResizeWindow(m_xDisplay, m_ourWindow, (int)m_position.first, (int)m_position.second, m_gsInitData.cx, m_gsInitData.cy);
+		XFlush(m_xDisplay);
+	}
 #endif
 
 	if (step >= 0 && ret) {
@@ -737,6 +809,21 @@ void OBS::Display::SetSize(uint32_t width, uint32_t height)
 	obs_display_resize(m_display, m_gsInitData.cx, m_gsInitData.cy);
 
 	// Store new size.
+	UpdatePreviewArea();
+#elif defined(__linux__) || defined(__FreeBSD__)
+	uint32_t safeWidth = width ? width : 1;
+	uint32_t safeHeight = height ? height : 1;
+	m_gsInitData.cx = safeWidth;
+	m_gsInitData.cy = safeHeight;
+	if (m_xDisplay && m_ourWindow) {
+		if (width == 0 || height == 0)
+			XUnmapWindow(m_xDisplay, m_ourWindow);
+		XResizeWindow(m_xDisplay, m_ourWindow, safeWidth, safeHeight);
+		if (width != 0 && height != 0)
+			XMapWindow(m_xDisplay, m_ourWindow);
+		XFlush(m_xDisplay);
+	}
+	obs_display_resize(m_display, m_gsInitData.cx, m_gsInitData.cy);
 	UpdatePreviewArea();
 #endif
 }

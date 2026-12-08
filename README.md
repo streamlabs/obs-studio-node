@@ -1,6 +1,6 @@
 # libobs via node bindings
 This library intends to provide bindings to obs-studio's internal library, named libobs accordingly, for the purpose of using it from a node runtime.
-Currently, only Windows and MacOS are supported.
+Windows, macOS, and Linux (X11/XWayland, plus capture-only native Wayland) are supported.
 
 # Building
 
@@ -52,6 +52,33 @@ cmake .. -DCMAKE_INSTALL_PREFIX=/Users/<you>/streamlabs/desktop/node_modules/obs
 cmake --build . --target install --config RelWithDebInfo
 ```
 Note, the only gotcha is that if you later run `yarn package:mac-arm64` command in the desktop folder instead, then you should remove *OSN.app* from the `CMAKE_INSTALL_PREFIX` path. This is because the electron-builder scripts will throw an error this is not a fully formed app bundle during codesign.
+
+### Linux
+
+Linux builds use the system C++ toolchain, CMake, X11/XRandR development headers, and a libobs development package built from Streamlabs' OBS fork. Stock upstream libobs packages do not provide the Streamlabs-specific APIs used by this project, so they are only useful for compile checks and cannot produce a working `obs64` executable.
+
+Install the basic build dependencies on Debian/Ubuntu with:
+
+```
+sudo apt-get install build-essential cmake ninja-build pkg-config libcurl4-openssl-dev libx11-dev libxrandr-dev libwayland-dev
+```
+
+Configure with a `LibObsConfig.cmake` package that points at the Streamlabs libobs build:
+
+```
+yarn install
+git submodule update --init --recursive
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_INSTALL_PREFIX=/path/to/install \
+  -DCMAKE_PREFIX_PATH=/path/to/libobs/cmake
+cmake --build build --target install
+```
+
+Linux rendering currently embeds through X11/XWayland (`OBS_NIX_PLATFORM_X11_EGL`). Native Wayland can be selected explicitly with `OSN_NIX_PLATFORM=wayland` for capture-only or headless use when the Streamlabs libobs package was built with `ENABLE_WAYLAND=ON`; it is not selected automatically because libobs does not expose a runtime capability query for its Wayland graphics backend. Native Wayland display embedding remains unsupported because Wayland surfaces are process-local objects and cannot be consumed by the separate `obs64` process as an embedded child of an Electron window. Attempting to create an embedded preview in native Wayland mode fails explicitly rather than misinterpreting the X11 handle.
+
+Linux display capture, audio, and camera sources are provided by the corresponding OBS Linux plugins (PipeWire/xdg-desktop-portal, PulseAudio/V4L2, or X11 capture) when those plugins are present in the libobs package. Browser sources require Streamlabs' `obs-browser` plugin and a matching Linux CEF 6533 runtime; build libobs with `ENABLE_BROWSER=ON`, `CEF_ROOT_DIR` pointing at the CEF binary distribution, and nlohmann_json 3.11 or newer, then package `obs-browser.so`, `obs-browser-page`, the CEF runtime libraries/resources, and the browser plugin data with the libobs plugins.
+
+Linux Crashpad support is optional because Streamlabs does not publish a prebuilt Linux Crashpad artifact. Build the upstream Chromium Crashpad artifact layout with `ci/build-crashpad-linux.sh [workdir] [output-dir]`, then configure obs-studio-node with `-DOSN_ENABLE_CRASHPAD=ON -DOSN_CRASHPAD_ROOT=<output-dir>`. The installed package then contains `crashpad_handler`, `crashpad_database_util`, and `crashpad_http_upload` beside the package root; `obs64` starts `crashpad_handler` when a crash server URL is supplied by the host application. Ubuntu 22.04 requires `generate-ninja`, `ninja-build`, `clang-15`, `zlib1g-dev`, and `libstdc++-12-dev` for the compatibility build path.
 
 ### Custom OBS Build
 By default, we download a pre-built version of libobs if none is specified. However, this pre-built version may not be what you want to use or maybe you're testing a new obs feature.

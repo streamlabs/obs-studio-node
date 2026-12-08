@@ -246,7 +246,7 @@ target_include_directories(
     obs_studio_client
     PUBLIC
         "${CMAKE_SOURCE_DIR}/source/"
-        "${CMAKE_SOURCE_DIR}/lib-streamlabs-ipc/include"
+        "${OSN_IPC_INCLUDE_DIR}"
         ${PROJECT_INCLUDE_PATHS}
 )
 
@@ -268,8 +268,6 @@ add_compile_definitions(OSN_VERSION=\"$ENV{tagartifact}\")
 set_target_properties(
     obs_studio_client
     PROPERTIES
-    VERSION ${PROJECT_VERSION}
-    SOVERSION ${PROJECT_VERSION}
     PREFIX "" SUFFIX ".node"
 )
 

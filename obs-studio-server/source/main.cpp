@@ -16,7 +16,9 @@
 
 ******************************************************************************/
 
+#include <atomic>
 #include <chrono>
+#include <csignal>
 #include <inttypes.h>
 #include <iostream>
 #include <ipc-class.hpp>
@@ -104,6 +106,16 @@ struct ServerData {
 	std::chrono::high_resolution_clock::time_point last_connect, last_disconnect;
 	size_t count_connected = 0;
 };
+
+#if defined(__linux__) || defined(__FreeBSD__)
+static std::atomic<bool> shutdown_signal_received{false};
+static_assert(std::atomic<bool>::is_always_lock_free, "signal flag must be lock-free");
+
+void handleShutdownSignal(int)
+{
+	shutdown_signal_received.store(true, std::memory_order_relaxed);
+}
+#endif
 
 bool ServerConnectHandler(void *data, int64_t)
 {
@@ -214,11 +226,13 @@ int main(int argc, char *argv[])
 #endif
 	std::string socketPath = "";
 	std::string receivedVersion = "";
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__)
 	socketPath = "/tmp/";
+#endif
+#ifdef __APPLE__
 	if (argc != 4) {
 #else
-	if (argc != 3) {
+	if (argc != 3 && argc != 4) {
 #endif
 		std::cerr << "Version mismatch. Expected <socketpath> <version> params" << std::endl;
 		std::cerr << "argc: " << argc << std::endl;
@@ -329,10 +343,22 @@ int main(int argc, char *argv[])
 	// receives a stop or terminate event
 	g_util_osx->runApplication();
 #endif
-#ifdef WIN32
+#if defined(WIN32) || defined(__linux__) || defined(__FreeBSD__)
+#if defined(__linux__) || defined(__FreeBSD__)
+	std::signal(SIGTERM, handleShutdownSignal);
+	std::signal(SIGINT, handleShutdownSignal);
+#endif
 	bool waitBeforeClosing = false;
 	while (!doShutdown) {
+#if defined(__linux__) || defined(__FreeBSD__)
+		if (shutdown_signal_received.load(std::memory_order_relaxed)) {
+			blog(LOG_INFO, "Received termination signal, shutting down");
+			break;
+		}
+#endif
+#ifdef WIN32
 		OBS_API::PublishOutputState();
+#endif
 		if (sd.count_connected == 0) {
 			auto tp = std::chrono::high_resolution_clock::now();
 			auto delta = tp - sd.last_disconnect;

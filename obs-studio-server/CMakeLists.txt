@@ -21,12 +21,26 @@ endif()
 
 if(APPLE)
     set(LIBOBS_PLATFORM "osx")
+elseif(UNIX)
+    set(LIBOBS_PLATFORM "linux64")
 endif()
 
 ############################
 # Setup crashpad binaries
 ############################
 
+if(WIN32 OR APPLE)
+    set(OSN_ENABLE_CRASHPAD_DEFAULT ON)
+else()
+    # Linux Crashpad can be built from the upstream Chromium Crashpad sources.
+    # Keep it optional because Streamlabs does not publish a prebuilt Linux
+    # artifact and the upstream build is comparatively expensive.
+    set(OSN_ENABLE_CRASHPAD_DEFAULT OFF)
+endif()
+option(OSN_ENABLE_CRASHPAD "Download and link the Streamlabs Crashpad artifact" ${OSN_ENABLE_CRASHPAD_DEFAULT})
+set(OSN_CRASHPAD_ROOT "" CACHE PATH "Prepared Crashpad artifact root containing include/, lib/, and bin/ (Linux)")
+
+if(OSN_ENABLE_CRASHPAD)
 if(WIN32)
     download_project(
         PROJ crashpad
@@ -71,6 +85,38 @@ elseif(APPLE)
         crashpad_mig_output
         crashpad_util
     )
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(NOT OSN_CRASHPAD_ROOT)
+        message(FATAL_ERROR "OSN_ENABLE_CRASHPAD on Linux requires OSN_CRASHPAD_ROOT pointing to a prepared Crashpad artifact root")
+    endif()
+    get_filename_component(crashpad_SOURCE_DIR "${OSN_CRASHPAD_ROOT}" ABSOLUTE)
+    foreach(required_file IN ITEMS
+        "lib/${CMAKE_STATIC_LIBRARY_PREFIX}base${CMAKE_STATIC_LIBRARY_SUFFIX}"
+        "lib/${CMAKE_STATIC_LIBRARY_PREFIX}util${CMAKE_STATIC_LIBRARY_SUFFIX}"
+        "lib/${CMAKE_STATIC_LIBRARY_PREFIX}common${CMAKE_STATIC_LIBRARY_SUFFIX}"
+        "lib/${CMAKE_STATIC_LIBRARY_PREFIX}client${CMAKE_STATIC_LIBRARY_SUFFIX}"
+        "bin/crashpad_handler"
+        "include/client/crashpad_client.h"
+        "include/third_party/mini_chromium/mini_chromium/base/files/file_path.h"
+    )
+        if(NOT EXISTS "${crashpad_SOURCE_DIR}/${required_file}")
+            message(FATAL_ERROR "Linux Crashpad artifact is missing ${crashpad_SOURCE_DIR}/${required_file}")
+        endif()
+    endforeach()
+    # Linux uses an already prepared artifact tree. Do not mark those input
+    # files as build byproducts: Ninja would delete them during `ninja clean`
+    # even though this project cannot regenerate them.
+    set(crashpad_BUILD_BYPRODUCTS "")
+    # Crashpad's static libraries have cyclic dependencies on Linux. Let GNU ld
+    # rescan them as a group instead of relying on a fragile archive order.
+    set(crashpad_TARGET_LINK_LIBRARIES
+        "$<LINK_GROUP:RESCAN,crashpad_client,crashpad_common,crashpad_util,crashpad_base>"
+    )
+endif()
+
+set(crashpad_build_byproducts_arg)
+if(crashpad_BUILD_BYPRODUCTS)
+    set(crashpad_build_byproducts_arg BUILD_BYPRODUCTS ${crashpad_BUILD_BYPRODUCTS})
 endif()
 
 ExternalProject_Add(
@@ -80,8 +126,7 @@ ExternalProject_Add(
     INSTALL_COMMAND ""
     BUILD_COMMAND ""
     CONFIGURE_COMMAND ""
-    BUILD_BYPRODUCTS
-        ${crashpad_BUILD_BYPRODUCTS}
+    ${crashpad_build_byproducts_arg}
 )
 
 # Our crashpad artifacts assume a particular format
@@ -163,6 +208,9 @@ add_dependencies(crashpad_util crashpad_client)
 if (APPLE)
     add_dependencies(crashpad_util crashpad_mig_output)
 endif ()
+else()
+    add_library(crashpad INTERFACE)
+endif()
 
 if (APPLE)
     find_library(COREFOUNDATION CoreFoundation)
@@ -215,22 +263,60 @@ set(
     CACHE STRING "Additional CMake prefixes required by the libobs package"
 )
 
-download_project(
-    PROJ libobs
-    URL ${OSN_LIBOBS_URL}
-    UPDATE_DISCONNECTED 1
-)
-
-list(APPEND CMAKE_PREFIX_PATH "${libobs_SOURCE_DIR}" "${libobs_SOURCE_DIR}/cmake")
-if(OSN_LIBOBS_DEPENDENCY_PREFIX_PATH)
-    list(APPEND CMAKE_PREFIX_PATH ${OSN_LIBOBS_DEPENDENCY_PREFIX_PATH})
+if(UNIX AND NOT APPLE)
+    option(OSN_USE_SYSTEM_LIBOBS "Use the libobs development package installed on the system" ON)
+else()
+    set(OSN_USE_SYSTEM_LIBOBS OFF)
 endif()
-list(REMOVE_DUPLICATES CMAKE_PREFIX_PATH)
 
-if (WIN32)
-	include("${libobs_SOURCE_DIR}/cmake/LibObsConfig.cmake")
-elseif(APPLE)
-	include("${libobs_SOURCE_DIR}/Frameworks/libobs.Framework/Resources/cmake/LibobsConfig.cmake")
+if(OSN_USE_SYSTEM_LIBOBS)
+    # Streamlabs dependency archives historically use LibObsConfig.cmake,
+    # while OBS's own Linux CMake install exports libobsConfig.cmake. Search
+    # caller-provided prefixes before system paths so a distro libobs cannot
+    # shadow an explicitly selected Streamlabs libobs package.
+    find_package(libobs CONFIG QUIET NO_DEFAULT_PATH)
+    if(NOT TARGET OBS::libobs)
+        find_package(LibObs CONFIG QUIET NO_DEFAULT_PATH)
+    endif()
+    if(NOT TARGET OBS::libobs)
+        find_package(libobs CONFIG QUIET)
+    endif()
+    if(NOT TARGET OBS::libobs)
+        find_package(LibObs CONFIG REQUIRED)
+    endif()
+else()
+    download_project(
+        PROJ libobs
+        URL ${OSN_LIBOBS_URL}
+        UPDATE_DISCONNECTED 1
+    )
+
+    list(APPEND CMAKE_PREFIX_PATH "${libobs_SOURCE_DIR}" "${libobs_SOURCE_DIR}/cmake")
+    if(OSN_LIBOBS_DEPENDENCY_PREFIX_PATH)
+        list(APPEND CMAKE_PREFIX_PATH ${OSN_LIBOBS_DEPENDENCY_PREFIX_PATH})
+    endif()
+    list(REMOVE_DUPLICATES CMAKE_PREFIX_PATH)
+
+    if (WIN32)
+	    include("${libobs_SOURCE_DIR}/cmake/LibObsConfig.cmake")
+    elseif(APPLE)
+	    include("${libobs_SOURCE_DIR}/Frameworks/libobs.Framework/Resources/cmake/LibobsConfig.cmake")
+    elseif(EXISTS "${libobs_SOURCE_DIR}/cmake/LibObsConfig.cmake")
+            include("${libobs_SOURCE_DIR}/cmake/LibObsConfig.cmake")
+    else()
+            find_package(LibObs CONFIG REQUIRED)
+    endif()
+endif()
+
+if(TARGET libobs AND NOT TARGET OBS::libobs)
+    add_library(OBS::libobs ALIAS libobs)
+endif()
+if(NOT TARGET OBS::libobs AND DEFINED LIBOBS_LIBRARIES)
+    add_library(OBS::libobs INTERFACE IMPORTED)
+    set_target_properties(OBS::libobs PROPERTIES
+        INTERFACE_LINK_LIBRARIES "${LIBOBS_LIBRARIES}"
+        INTERFACE_INCLUDE_DIRECTORIES "${LIBOBS_INCLUDE_DIRS}"
+    )
 endif()
 
 if (WIN32)
@@ -248,7 +334,7 @@ if (WIN32)
 		"${stackwalker_SOURCE_DIR}/Main/StackWalker"
 		"${nlohmannjson_SOURCE_DIR}/single_include"
 	)
-else ()
+elseif(APPLE)
 	set(PROJECT_LIBRARIES
 		lib-streamlabs-ipc
 		OBS::libobs
@@ -262,6 +348,24 @@ else ()
 		"${source_dir}/include/third_party/mini_chromium/mini_chromium"
 		"${source_dir}/include"
 	)
+else()
+	set(PROJECT_LIBRARIES
+		lib-streamlabs-ipc
+		OBS::libobs
+	)
+	set(PROJECT_INCLUDE_PATHS
+		"${CMAKE_SOURCE_DIR}/source"
+		"${PROJECT_SOURCE_DIR}/source"
+		"${lib-streamlabs-ipc_SOURCE_DIR}/include"
+		${LIBOBS_INCLUDE_DIRS}
+		"${nlohmannjson_SOURCE_DIR}/single_include"
+	)
+	if(OSN_ENABLE_CRASHPAD)
+		list(APPEND PROJECT_INCLUDE_PATHS
+			"${source_dir}/include/third_party/mini_chromium/mini_chromium"
+			"${source_dir}/include"
+		)
+	endif()
 endif ()
 
 # Crashpad's prebuilt static libraries use /MD and contain Chromium base
@@ -470,6 +574,12 @@ elseif(WIN32)
         "${PROJECT_SOURCE_DIR}/source/process-job-win.hpp"
         "${PROJECT_SOURCE_DIR}/source/osn-multitrack-video-system-info.cpp"
     )
+elseif(UNIX AND NOT APPLE)
+    LIST(
+        APPEND
+        osn-server_SOURCES
+        "${PROJECT_SOURCE_DIR}/source/osn-multitrack-video-system-info-linux.cpp"
+    )
 endif ()
 
 set(OSN_SERVER_CORE_SOURCES ${osn-server_SOURCES})
@@ -495,13 +605,54 @@ ENDIF()
 
 target_include_directories(obs-studio-server-lib PUBLIC ${PROJECT_INCLUDE_PATHS})
 
-if(WIN32)
-    target_link_libraries(obs-studio-server-lib PUBLIC ${PROJECT_LIBRARIES} crashpad-bridge strmiids StackWalker)
-else()
-    target_link_libraries(obs-studio-server-lib PUBLIC ${PROJECT_LIBRARIES} crashpad ${COREFOUNDATION} ${COCOA} ${IOSURF} ${GLKIT} ${AVFOUNDATION} ${IOKit} ${SECURITY_LIBRARY} ${BSM_LIBRARY})
+if(OSN_ENABLE_CRASHPAD)
+    target_compile_definitions(obs-studio-server-lib PUBLIC OSN_ENABLE_CRASHREPORT)
 endif()
 
-target_link_libraries(obs-studio-server-lib PUBLIC libcurl)
+if(WIN32)
+    target_link_libraries(obs-studio-server-lib PUBLIC ${PROJECT_LIBRARIES} crashpad-bridge strmiids StackWalker)
+elseif(APPLE)
+    target_link_libraries(obs-studio-server-lib PUBLIC ${PROJECT_LIBRARIES} crashpad ${COREFOUNDATION} ${COCOA} ${IOSURF} ${GLKIT} ${AVFOUNDATION} ${IOKit} ${SECURITY_LIBRARY} ${BSM_LIBRARY})
+else()
+    target_link_libraries(obs-studio-server-lib PUBLIC ${PROJECT_LIBRARIES})
+    if(OSN_ENABLE_CRASHPAD)
+        target_link_libraries(obs-studio-server-lib PUBLIC crashpad dl z)
+    endif()
+    find_package(X11)
+    if(X11_FOUND)
+        target_include_directories(obs-studio-server-lib PUBLIC ${X11_INCLUDE_DIR})
+        target_link_libraries(obs-studio-server-lib PUBLIC ${X11_LIBRARIES})
+        find_library(X11_XRANDR_LIBRARY Xrandr)
+        if(X11_XRANDR_LIBRARY)
+            target_link_libraries(obs-studio-server-lib PUBLIC ${X11_XRANDR_LIBRARY})
+        endif()
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        find_package(PkgConfig)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(WAYLAND_CLIENT wayland-client)
+            if(WAYLAND_CLIENT_FOUND)
+                target_compile_definitions(obs-studio-server-lib PRIVATE OSN_ENABLE_WAYLAND=1)
+                target_include_directories(obs-studio-server-lib PRIVATE ${WAYLAND_CLIENT_INCLUDE_DIRS})
+                target_link_libraries(obs-studio-server-lib PUBLIC ${WAYLAND_CLIENT_LIBRARIES})
+                target_link_directories(obs-studio-server-lib PUBLIC ${WAYLAND_CLIENT_LIBRARY_DIRS})
+            endif()
+            pkg_check_modules(GLIB glib-2.0)
+            if(GLIB_FOUND)
+                target_compile_definitions(obs-studio-server-lib PRIVATE OSN_ENABLE_GLIB=1)
+                target_include_directories(obs-studio-server-lib PRIVATE ${GLIB_INCLUDE_DIRS})
+                target_link_libraries(obs-studio-server-lib PUBLIC ${GLIB_LIBRARIES})
+                target_link_directories(obs-studio-server-lib PUBLIC ${GLIB_LIBRARY_DIRS})
+            endif()
+        endif()
+    endif()
+endif()
+
+if(TARGET libcurl)
+	target_link_libraries(obs-studio-server-lib PUBLIC libcurl)
+else()
+	target_link_libraries(obs-studio-server-lib PUBLIC CURL::libcurl)
+endif()
 
 add_executable(
     ${PROJECT_NAME}
@@ -568,12 +719,21 @@ else()
         SOVERSION ${PROJECT_VERSION}
     )
     target_compile_definitions(${PROJECT_NAME} PRIVATE)
-    set_property(
-        TARGET ${PROJECT_NAME}
-        APPEND
-        PROPERTY INSTALL_RPATH
-        "@loader_path/" "@executable_path/"
-    )
+    if(APPLE)
+        set_property(
+            TARGET ${PROJECT_NAME}
+            APPEND
+            PROPERTY INSTALL_RPATH
+            "@loader_path/" "@executable_path/"
+        )
+    else()
+        set_property(
+            TARGET ${PROJECT_NAME}
+            APPEND
+            PROPERTY INSTALL_RPATH
+            "$ORIGIN/../lib" "$ORIGIN"
+        )
+    endif()
 ENDIF()
 
 IF( NOT CLANG_ANALYZE_CONFIG)
@@ -597,7 +757,7 @@ if (WIN32)
 	install(TARGETS crashpad-bridge RUNTIME DESTINATION "./" PERMISSIONS ${PROGRAM_PERMISSIONS_DEFAULT} COMPONENT Runtime)
 	install(FILES $<TARGET_FILE:libcurl> DESTINATION "./" CONFIGURATIONS Debug COMPONENT Runtime)
 	install(FILES $<TARGET_PDB_FILE:libcurl> DESTINATION "./" CONFIGURATIONS Debug OPTIONAL)
-ELSE()
+elseif(APPLE)
 	install(TARGETS obs-studio-server RUNTIME DESTINATION "./bin" PERMISSIONS ${PROGRAM_PERMISSIONS_DEFAULT} COMPONENT Runtime)
 	set(_COMMAND
 		"${CMAKE_INSTALL_NAME_TOOL} \\
@@ -605,7 +765,9 @@ ELSE()
 		\\\"\${CMAKE_INSTALL_PREFIX}/bin/obs64\\\""
 	)
 	install(CODE "execute_process(COMMAND /bin/sh -c \"${_COMMAND}\")")
-ENDIF()
+else()
+	install(TARGETS obs-studio-server RUNTIME DESTINATION "./bin" PERMISSIONS ${PROGRAM_PERMISSIONS_DEFAULT} COMPONENT Runtime)
+endif()
 
 IF(WIN32 AND NOT CLANG_ANALYZE_CONFIG)
     install(FILES $<TARGET_PDB_FILE:obs-studio-server> DESTINATION "./" OPTIONAL)
@@ -613,13 +775,23 @@ IF(WIN32 AND NOT CLANG_ANALYZE_CONFIG)
         install(FILES $<TARGET_PDB_FILE:crashpad-bridge> DESTINATION "./" OPTIONAL)
     endif()
 ENDIF()
-install(DIRECTORY ${PROJECT_DATA} DESTINATION "./" OPTIONAL USE_SOURCE_PERMISSIONS)
-install(DIRECTORY ${crashpad_SOURCE_DIR}/bin/ DESTINATION "./" USE_SOURCE_PERMISSIONS)
+if(UNIX AND NOT APPLE)
+	install(DIRECTORY ${PROJECT_DATA} DESTINATION "./bin" OPTIONAL USE_SOURCE_PERMISSIONS)
+else()
+	install(DIRECTORY ${PROJECT_DATA} DESTINATION "./" OPTIONAL USE_SOURCE_PERMISSIONS)
+endif()
+if(OSN_ENABLE_CRASHPAD)
+	install(DIRECTORY ${crashpad_SOURCE_DIR}/bin/ DESTINATION "./" USE_SOURCE_PERMISSIONS)
+endif()
 
 IF(WIN32)
 	install(DIRECTORY "${libobs_SOURCE_DIR}/data/" DESTINATION "./data" USE_SOURCE_PERMISSIONS)
-else ()
+elseif(APPLE)
 	install(DIRECTORY "${libobs_SOURCE_DIR}/Frameworks/libobs.framework/Versions/A/Resources/" DESTINATION "./data/libobs" FILES_MATCHING PATTERN "*.effect" PATTERN "cmake" EXCLUDE)
+elseif(NOT OSN_USE_SYSTEM_LIBOBS AND EXISTS "${libobs_SOURCE_DIR}/data/libobs")
+	install(DIRECTORY "${libobs_SOURCE_DIR}/data/libobs/" DESTINATION "./data/libobs" USE_SOURCE_PERMISSIONS)
+elseif(NOT OSN_USE_SYSTEM_LIBOBS AND EXISTS "${libobs_SOURCE_DIR}/data")
+	install(DIRECTORY "${libobs_SOURCE_DIR}/data/" DESTINATION "./data" USE_SOURCE_PERMISSIONS)
 endif()
 
 if (WIN32)
@@ -627,7 +799,7 @@ if (WIN32)
         DIRECTORY "${libobs_SOURCE_DIR}/bin/64bit/"
         DESTINATION "./" PATTERN "*.lib" EXCLUDE
     )
-else ()
+elseif(APPLE)
 	install(
 		DIRECTORY "${libobs_SOURCE_DIR}/OBS.app/Contents/Frameworks"
 		DESTINATION "./" USE_SOURCE_PERMISSIONS PATTERN "Qt*" EXCLUDE
@@ -643,6 +815,13 @@ else ()
 		DESTINATION "${libobs_SOURCE_DIR}" USE_SOURCE_PERMISSIONS
         FILES_MATCHING PATTERN "*.dylib"
 	)
+elseif(NOT OSN_USE_SYSTEM_LIBOBS)
+	foreach(osn_libobs_libdir IN ITEMS lib lib64 bin)
+		if(EXISTS "${libobs_SOURCE_DIR}/${osn_libobs_libdir}")
+			install(DIRECTORY "${libobs_SOURCE_DIR}/${osn_libobs_libdir}/" DESTINATION "./lib" USE_SOURCE_PERMISSIONS
+				FILES_MATCHING PATTERN "*.so*")
+		endif()
+	endforeach()
 endif ()
 
 if (WIN32)
@@ -650,7 +829,7 @@ install(
     DIRECTORY "${libobs_SOURCE_DIR}/obs-plugins/"
     DESTINATION "./obs-plugins"
 )
-else ()
+elseif(APPLE)
 install(
 	DIRECTORY "${libobs_SOURCE_DIR}/OBS.app/Contents/PlugIns"
 	DESTINATION "./" USE_SOURCE_PERMISSIONS PATTERN "frontend*" EXCLUDE
@@ -660,6 +839,11 @@ install(
 #    DIRECTORY "${libobs_SOURCE_DIR}/data/obs-plugins/slobs-virtual-cam/"
 #    DESTINATION "./data/obs-plugins/slobs-virtual-cam" USE_SOURCE_PERMISSIONS
 #)
+elseif(NOT OSN_USE_SYSTEM_LIBOBS AND EXISTS "${libobs_SOURCE_DIR}/obs-plugins")
+install(
+    DIRECTORY "${libobs_SOURCE_DIR}/obs-plugins/"
+    DESTINATION "./obs-plugins"
+)
 endif()
 
 if(BUILD_TESTING)
@@ -726,8 +910,10 @@ if(BUILD_TESTING)
     set(_osn_server_test_dl_paths
         "$<TARGET_FILE_DIR:Catch2::Catch2>"
         "$<TARGET_FILE_DIR:Catch2::Catch2WithMain>"
-        "$<TARGET_FILE_DIR:libcurl>"
     )
+    if(TARGET libcurl)
+        list(APPEND _osn_server_test_dl_paths "$<TARGET_FILE_DIR:libcurl>")
+    endif()
 
     if(APPLE)
         list(APPEND _osn_server_test_dl_paths "${libobs_SOURCE_DIR}/OBS.app/Contents/Frameworks")

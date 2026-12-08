@@ -24,6 +24,7 @@
 #include <locale>
 #include <sstream>
 #include <string>
+#include <thread>
 #include "shared.hpp"
 #include "utility.hpp"
 
@@ -52,9 +53,20 @@ std::wstring utfWorkingDir = L"";
 #include <windows.h>
 #else
 #include <signal.h>
+#ifdef __APPLE__
 #include <libproc.h>
+#endif
 #include <iostream>
 #include <spawn.h>
+#if defined(__linux__)
+#include <cerrno>
+#include <filesystem>
+#include <fstream>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 extern char **environ;
 #endif
 
@@ -325,6 +337,123 @@ Controller::Controller() {}
 
 Controller::~Controller() {}
 
+#if defined(__linux__)
+static uint64_t stable_path_hash(const std::string &value)
+{
+	uint64_t hash = 14695981039346656037ull;
+	for (unsigned char c : value) {
+		hash ^= c;
+		hash *= 1099511628211ull;
+	}
+	return hash;
+}
+
+static std::string server_pid_path(const std::string &uri)
+{
+	return "/tmp/obs-studio-node-" + std::to_string((unsigned long long)getuid()) + "-" + std::to_string(stable_path_hash(uri)) + ".pid";
+}
+
+static std::string canonical_process_path(const std::filesystem::path &path)
+{
+	std::error_code ec;
+	const auto canonical = std::filesystem::weakly_canonical(path, ec);
+	return ec ? path.string() : canonical.string();
+}
+
+static bool is_expected_server_process(uint64_t pid)
+{
+	if (!pid)
+		return false;
+	std::error_code ec;
+	const auto exe = std::filesystem::read_symlink("/proc/" + std::to_string(pid) + "/exe", ec);
+	if (ec)
+		return false;
+	return canonical_process_path(exe) == canonical_process_path(serverBinaryPath);
+}
+
+static bool read_server_pid_file(const std::string &uri, uint64_t &pid)
+{
+	const std::string path = server_pid_path(uri);
+	int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW);
+	if (fd < 0)
+		return false;
+
+	struct stat pid_stat {};
+	char contents[64] = {};
+	const ssize_t size = ::read(fd, contents, sizeof(contents) - 1);
+	const bool valid = fstat(fd, &pid_stat) == 0 && S_ISREG(pid_stat.st_mode) && pid_stat.st_uid == getuid() &&
+		(pid_stat.st_mode & (S_IWGRP | S_IWOTH)) == 0 && size > 0;
+	close(fd);
+	if (!valid)
+		return false;
+
+	char *end = nullptr;
+	errno = 0;
+	const unsigned long long parsed = strtoull(contents, &end, 10);
+	if (errno != 0 || end == contents)
+		return false;
+	pid = parsed;
+	return true;
+}
+
+static void terminate_stale_server_posix(const std::string &uri)
+{
+	uint64_t pid = 0;
+	if (!read_server_pid_file(uri, pid) || !is_expected_server_process(pid))
+		return;
+
+	::kill((pid_t)pid, SIGKILL);
+	for (int i = 0; i < 50; ++i) {
+		int status = 0;
+		if (waitpid((pid_t)pid, &status, WNOHANG) == (pid_t)pid)
+			break;
+		if (::kill((pid_t)pid, 0) != 0 && errno == ESRCH)
+			break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	}
+}
+
+static void write_server_pid_file(const std::string &uri, uint64_t pid)
+{
+	const std::string path = server_pid_path(uri);
+	int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+	if (fd < 0)
+		return;
+	const std::string contents = std::to_string(pid) + "\n";
+	(void)::write(fd, contents.data(), contents.size());
+	close(fd);
+}
+
+static bool spawned_process_exited(ipc::ProcessInfo &procId)
+{
+	if (!procId.id)
+		return false;
+	int status = 0;
+	const pid_t result = waitpid((pid_t)procId.id, &status, WNOHANG);
+	if (result == (pid_t)procId.id) {
+		if (WIFEXITED(status))
+			procId.exit_code = WEXITSTATUS(status);
+		else if (WIFSIGNALED(status))
+			procId.exit_code = 128 + WTERMSIG(status);
+		else
+			procId.exit_code = ProcessInfo::ExitCode::OTHER_ERROR;
+		return true;
+	}
+	return false;
+}
+
+static void reap_spawned_process_when_exited(uint64_t pid)
+{
+	if (!pid)
+		return;
+	std::thread([pid] {
+		int status = 0;
+		while (waitpid((pid_t)pid, &status, 0) < 0 && errno == EINTR) {
+		}
+	}).detach();
+}
+#endif
+
 std::shared_ptr<ipc::client> Controller::host(const std::string &uri)
 {
 	if (m_isServer)
@@ -368,6 +497,7 @@ std::shared_ptr<ipc::client> Controller::host(const std::string &uri)
 		return nullptr;
 	}
 #else
+#ifdef __APPLE__
 	g_util_osx->setServerWorkingDirectoryPath(workingDirectory);
 	pid_t pids[2048];
 	int bytes = proc_listpids(PROC_ALL_PIDS, 0, pids, sizeof(pids));
@@ -382,15 +512,72 @@ std::shared_ptr<ipc::client> Controller::host(const std::string &uri)
 			}
 		}
 	}
+#elif defined(__linux__)
+	terminate_stale_server_posix(uri);
+#endif
 
 	pid_t pid;
 	std::vector<const char *> argv = {"obs64", uri.c_str(), version.c_str(), serverBinaryPath.c_str(), nullptr};
 
-	int ret = posix_spawnp(&pid, serverBinaryPath.c_str(), NULL, NULL, const_cast<char *const *>(argv.data()), environ);
+	posix_spawn_file_actions_t file_actions;
+	posix_spawn_file_actions_t *file_actions_ptr = nullptr;
+#if defined(__linux__)
+	// A spawned server must never inherit closed standard descriptors. Otherwise
+	// later FIFO or log-file opens can reuse fd 0/1/2, causing stdout/stderr or
+	// library file IO to corrupt the IPC stream.
+	posix_spawn_file_actions_init(&file_actions);
+	posix_spawn_file_actions_addopen(&file_actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+	posix_spawn_file_actions_addopen(&file_actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+	posix_spawn_file_actions_addopen(&file_actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+	file_actions_ptr = &file_actions;
+#endif
+
+	char *const *spawn_env = environ;
+#if defined(__linux__)
+	std::vector<std::string> spawn_env_strings;
+	std::vector<char *> spawn_env_ptrs;
+
+	// Helper executables such as obs-ffmpeg-mux are launched after obs64 starts.
+	// They do not have an install rpath in some libobs packages, so give the
+	// server process a library path its helper children can inherit.
+	const std::filesystem::path bundled_lib_dir = std::filesystem::path(serverBinaryPath).parent_path().parent_path() / "lib";
+	std::error_code bundled_lib_ec;
+	if (std::filesystem::is_directory(bundled_lib_dir, bundled_lib_ec)) {
+		const std::filesystem::path canonical_lib_dir = std::filesystem::weakly_canonical(bundled_lib_dir, bundled_lib_ec);
+		const std::string lib_dir = bundled_lib_ec ? bundled_lib_dir.lexically_normal().string() : canonical_lib_dir.string();
+		const char *current_library_path = getenv("LD_LIBRARY_PATH");
+
+		for (char **env_entry = environ; *env_entry; ++env_entry) {
+			if (strncmp(*env_entry, "LD_LIBRARY_PATH=", 16) != 0)
+				spawn_env_strings.emplace_back(*env_entry);
+		}
+
+		std::string library_path = "LD_LIBRARY_PATH=";
+		if (current_library_path && *current_library_path)
+			library_path += std::string(current_library_path) + ":";
+		library_path += lib_dir;
+		spawn_env_strings.push_back(library_path);
+
+		spawn_env_ptrs.reserve(spawn_env_strings.size() + 1);
+		for (std::string &entry : spawn_env_strings)
+			spawn_env_ptrs.push_back(entry.data());
+		spawn_env_ptrs.push_back(nullptr);
+		spawn_env = spawn_env_ptrs.data();
+	}
+#endif
+
+	int ret = posix_spawnp(&pid, serverBinaryPath.c_str(), file_actions_ptr, NULL, const_cast<char *const *>(argv.data()), spawn_env);
+#if defined(__linux__)
+	posix_spawn_file_actions_destroy(&file_actions);
+#endif
 	if (ret != 0) {
 		std::cerr << "Could not spawn the server at " << serverBinaryPath.c_str() << " with error code: " << ret << std::endl;
 		return nullptr;
 	}
+#if defined(__linux__)
+	procId = ProcessInfo((uint64_t)pid, (uint64_t)pid);
+	write_server_pid_file(uri, (uint64_t)pid);
+#endif
 	// Connect
 	std::shared_ptr<ipc::client> cl = connect(uri);
 	if (!cl) { // Assume the server broke or was not allowed to run.
@@ -398,6 +585,9 @@ std::shared_ptr<ipc::client> Controller::host(const std::string &uri)
 		disconnect();
 		uint32_t exitcode;
 		kill(pid, SIGKILL);
+#if defined(__linux__)
+		reap_spawned_process_when_exited(pid);
+#endif
 		return nullptr;
 	}
 #endif
@@ -417,6 +607,7 @@ std::shared_ptr<ipc::client> Controller::connect(const std::string &uri)
 
 	std::shared_ptr<ipc::client> cl;
 	using std::chrono::high_resolution_clock;
+	const auto connect_started = high_resolution_clock::now();
 	while (!cl) {
 		try {
 			std::string path;
@@ -438,9 +629,16 @@ std::shared_ptr<ipc::client> Controller::connect(const std::string &uri)
 			if (!is_process_alive(procId)) {
 				break;
 			}
+#elif defined(__linux__)
+			if (spawned_process_exited(procId))
+				break;
 #endif
 		}
 
+#if defined(__linux__)
+		if (high_resolution_clock::now() - connect_started >= std::chrono::seconds(10))
+			break;
+#endif
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
 	}
 	if (!cl) {
@@ -469,6 +667,9 @@ void Controller::disconnect()
 		auto conn = GetConnection();
 		if (conn)
 			conn->call_synchronous_helper("System", "Shutdown", {});
+#if defined(__linux__)
+		reap_spawned_process_when_exited(procId.id);
+#endif
 		m_isServer = false;
 	}
 

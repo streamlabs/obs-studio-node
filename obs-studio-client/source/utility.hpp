@@ -70,11 +70,6 @@
 #endif
 #define force_inline FORCE_INLINE
 
-#ifdef __GNUC__
-#define __deprecated__ __attribute_deprecated__
-#else
-#define __deprecated__ __declspec(deprecated)
-#endif
 
 #define dstr(s) #s
 #define vstr(s) dstr(s)

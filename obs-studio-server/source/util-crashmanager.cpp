@@ -61,6 +61,11 @@
 #include <libproc.h>
 #include <signal.h>
 #include <unistd.h>
+#elif defined(__linux__) || defined(__FreeBSD__)
+#include <dirent.h>
+#include <signal.h>
+#include <sys/sysinfo.h>
+#include <unistd.h>
 #endif
 
 #include "crash-annotation-budget.hpp"
@@ -218,14 +223,25 @@ void RequestComputerUsageParams(long long &totalPhysMem, long long &physMemUsed,
 		commitMemTotal = perfInfo.CommitTotal * perfInfo.PageSize;
 		commitMemLimit = perfInfo.CommitLimit * perfInfo.PageSize;
 	}
-#else
+#elif defined(__APPLE__)
 	totalPhysMem = g_util_osx->getTotalPhysicalMemory();
 	physMemUsed = g_util_osx->getTotalPhysicalMemory() - g_util_osx->getAvailableMemory();
 	physMemUsedByMe = g_util_osx->getTotalPhysicalMemory() - g_util_osx->getAvailableMemory();
 	totalCPUUsed = g_util_osx->getPhysicalCores();
 	commitMemTotal = LongLong(0);
 	commitMemLimit = LongLong(0);
-
+#else
+	struct sysinfo info;
+	if (sysinfo(&info) == 0) {
+		totalPhysMem = (long long)info.totalram * info.mem_unit;
+		physMemUsed = (long long)(info.totalram - info.freeram) * info.mem_unit;
+		physMemUsedByMe = physMemUsed;
+	} else {
+		totalPhysMem = physMemUsed = physMemUsedByMe = 0;
+	}
+	totalCPUUsed = 0.0;
+	commitMemTotal = 0;
+	commitMemLimit = 0;
 #endif
 }
 
@@ -242,8 +258,12 @@ void GetUserInfo(std::string &computerName)
 	std::wstring_convert<convert_typeX, wchar_t> converterX;
 
 	computerName = converterX.to_bytes(std::wstring(infoBuf));
-#else
+#elif defined(__APPLE__)
 	computerName = g_util_osx->getComputerName();
+#else
+	char hostname[256] = {};
+	if (gethostname(hostname, sizeof(hostname) - 1) == 0)
+		computerName = hostname;
 #endif
 }
 
@@ -314,6 +334,7 @@ nlohmann::json RequestProcessList()
 	return result;
 #else
 	nlohmann::json result = nlohmann::json::object();
+#ifdef __APPLE__
 
 	int max_pids = 1024;
 	std::vector<pid_t> pids(max_pids);
@@ -350,6 +371,33 @@ nlohmann::json RequestProcessList()
 	std::ostringstream oss;
 	oss << "Total " << total_processes_count << " proc_pidinfo failed " << unprocessed_processes_count << " skipped " << skipped_processes_count;
 	result.push_back({std::to_string(0), oss.str()});
+#else
+	int total_processes_count = 0;
+	for (const auto &entry : std::filesystem::directory_iterator("/proc")) {
+		const std::string pid_name = entry.path().filename().string();
+		if (pid_name.find_first_not_of("0123456789") != std::string::npos)
+			continue;
+		std::ifstream status(entry.path() / "status");
+		std::string line, name, uid, gid;
+		while (std::getline(status, line)) {
+			if (line.rfind("Name:", 0) == 0)
+				name = line.substr(5);
+			else if (line.rfind("Uid:", 0) == 0)
+				uid = line.substr(4);
+			else if (line.rfind("Gid:", 0) == 0)
+				gid = line.substr(4);
+		}
+		if (!name.empty()) {
+			std::ostringstream oss;
+			oss << name << " UID" << uid << " GID" << gid;
+			result.push_back({pid_name, oss.str()});
+			total_processes_count++;
+		}
+		if (total_processes_count >= 150)
+			break;
+	}
+	result.push_back({std::string("0"), std::string("Total:") + std::to_string(total_processes_count)});
+#endif
 	return result;
 
 #endif
@@ -867,7 +915,11 @@ void util::CrashManager::SaveBriefCrashInfoToFile()
 	briefCrashInfoFilename += briefCrashInfoBasename;
 
 	std::ofstream briefCrashInfoFile;
-	briefCrashInfoFile.open(briefCrashInfoFilename);
+#ifdef _WIN32
+	briefCrashInfoFile.open(std::filesystem::path(briefCrashInfoFilename));
+#else
+	briefCrashInfoFile.open(std::filesystem::u8path(wstring_to_utf8(briefCrashInfoFilename)));
+#endif
 	briefCrashInfoFile << serialized;
 	briefCrashInfoFile.flush();
 	briefCrashInfoFile.close();
