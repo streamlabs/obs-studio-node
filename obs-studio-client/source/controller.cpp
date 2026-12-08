@@ -24,6 +24,7 @@
 #include <locale>
 #include <sstream>
 #include <string>
+#include <thread>
 #include "shared.hpp"
 #include "utility.hpp"
 
@@ -440,6 +441,17 @@ static bool spawned_process_exited(ipc::ProcessInfo &procId)
 	}
 	return false;
 }
+
+static void reap_spawned_process_when_exited(uint64_t pid)
+{
+	if (!pid)
+		return;
+	std::thread([pid] {
+		int status = 0;
+		while (waitpid((pid_t)pid, &status, 0) < 0 && errno == EINTR) {
+		}
+	}).detach();
+}
 #endif
 
 std::shared_ptr<ipc::client> Controller::host(const std::string &uri)
@@ -573,6 +585,9 @@ std::shared_ptr<ipc::client> Controller::host(const std::string &uri)
 		disconnect();
 		uint32_t exitcode;
 		kill(pid, SIGKILL);
+#if defined(__linux__)
+		reap_spawned_process_when_exited(pid);
+#endif
 		return nullptr;
 	}
 #endif
@@ -652,6 +667,9 @@ void Controller::disconnect()
 		auto conn = GetConnection();
 		if (conn)
 			conn->call_synchronous_helper("System", "Shutdown", {});
+#if defined(__linux__)
+		reap_spawned_process_when_exited(procId.id);
+#endif
 		m_isServer = false;
 	}
 

@@ -394,8 +394,10 @@ static inline const char *GetRenderModule(config_t *config)
 
 #ifdef _WIN32
 	DL_OPENGL = "libobs-opengl.dll";
-#else
+#elif defined(__APPLE__)
 	DL_OPENGL = "libobs-opengl.dylib";
+#else
+	DL_OPENGL = "libobs-opengl";
 #endif
 
 	if (renderer != NULL) {
@@ -600,8 +602,10 @@ obs_video_info OBS_service::prepareOBSVideoInfo(bool reload, bool defaultConf)
 	obs_video_info ovi = {0};
 #ifdef _WIN32
 	ovi.graphics_module = "libobs-d3d11.dll";
-#else
+#elif defined(__APPLE__)
 	ovi.graphics_module = "libobs-opengl.dylib";
+#else
+	ovi.graphics_module = "libobs-opengl";
 #endif
 
 	if (reload)

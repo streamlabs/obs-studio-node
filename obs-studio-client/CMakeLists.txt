@@ -268,8 +268,6 @@ add_compile_definitions(OSN_VERSION=\"$ENV{tagartifact}\")
 set_target_properties(
     obs_studio_client
     PROPERTIES
-    VERSION ${PROJECT_VERSION}
-    SOVERSION ${PROJECT_VERSION}
     PREFIX "" SUFFIX ".node"
 )
 
