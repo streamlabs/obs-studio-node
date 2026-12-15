@@ -8,12 +8,6 @@
 
 #include <Windows.h>
 
-namespace {
-
-void *bootstrap_sandbox_info = nullptr;
-
-} // namespace
-
 namespace osn::cef {
 
 namespace {
@@ -24,6 +18,8 @@ bool IsProcessElevated(HANDLE token)
 	DWORD size = 0;
 	return GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &size) && elevation.TokenIsElevated;
 }
+
+} // namespace
 
 // Bootstrap has already initialized the broker sandbox before entering the
 // host DLL. At High integrity its NO_READ_UP token label blocks Windows
@@ -53,22 +49,6 @@ void RestoreElevatedCaptureTokenAccess()
 	CloseHandle(token);
 }
 
-} // namespace
-
-void SetBootstrapSandboxInfo(void *sandbox_info)
-{
-	bootstrap_sandbox_info = sandbox_info;
-}
-
 } // namespace osn::cef
-
-extern "C" __declspec(dllexport) void *__cdecl OsnGetBrowserSandboxInfo()
-{
-	// The CEF bootstrap owns this object for the process lifetime. The plugin
-	// retains its existing ABI but receives a borrowed pointer.
-	if (bootstrap_sandbox_info)
-		osn::cef::RestoreElevatedCaptureTokenAccess();
-	return bootstrap_sandbox_info;
-}
 
 #endif

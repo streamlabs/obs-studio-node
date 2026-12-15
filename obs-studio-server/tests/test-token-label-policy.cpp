@@ -1,8 +1,11 @@
+#include "cef-sandbox-host.hpp"
 #include "token-label-policy.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 namespace {
+
+int capture_access_restores = 0;
 
 class ScopedDuplicatedToken {
 public:
@@ -32,6 +35,33 @@ osn::cef::TokenLabelPolicy WithMask(osn::cef::TokenLabelPolicy policy, DWORD mas
 }
 
 } // namespace
+
+// Exercise the host and plugin entry points without changing the test process token.
+void osn::cef::RestoreElevatedCaptureTokenAccess()
+{
+	++capture_access_restores;
+}
+
+TEST_CASE("CEF host restores capture access before any browser source exists", "[cef-sandbox]")
+{
+	capture_access_restores = 0;
+	int sandbox_info = 0;
+	osn::cef::SetBootstrapSandboxInfo(&sandbox_info);
+	CHECK(capture_access_restores == 1);
+
+	CHECK(OsnGetBrowserSandboxInfo() == &sandbox_info);
+	CHECK(OsnGetBrowserSandboxInfo() == &sandbox_info);
+	CHECK(capture_access_restores == 1);
+	osn::cef::SetBootstrapSandboxInfo(nullptr);
+}
+
+TEST_CASE("Missing CEF sandbox info leaves capture access unchanged", "[cef-sandbox]")
+{
+	capture_access_restores = 0;
+	osn::cef::SetBootstrapSandboxInfo(nullptr);
+	CHECK(OsnGetBrowserSandboxInfo() == nullptr);
+	CHECK(capture_access_restores == 0);
+}
 
 TEST_CASE("Clearing NO_READ_UP leaves the other label bits and the SID intact", "[cef-sandbox]")
 {

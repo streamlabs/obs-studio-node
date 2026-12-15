@@ -537,6 +537,7 @@ if(WIN32)
             "${PROJECT_BINARY_DIR}/version.rc"
             "${PROJECT_SOURCE_DIR}/source/cef-sandbox-host.cpp"
             "${PROJECT_SOURCE_DIR}/source/cef-sandbox-host.hpp"
+            "${PROJECT_SOURCE_DIR}/source/cef-sandbox-info.cpp"
             "${PROJECT_SOURCE_DIR}/source/token-label-policy.cpp"
             "${PROJECT_SOURCE_DIR}/source/token-label-policy.hpp"
     )
@@ -734,6 +735,7 @@ if(BUILD_TESTING)
                 "tests/test-display-canvas-lifecycle.cpp"
                 "tests/test-gpu-preference-win.cpp"
                 "tests/test-token-label-policy.cpp"
+                "${PROJECT_SOURCE_DIR}/source/cef-sandbox-info.cpp"
                 "${PROJECT_SOURCE_DIR}/source/token-label-policy.cpp"
         )
     endif()
