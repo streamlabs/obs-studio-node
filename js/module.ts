@@ -2037,8 +2037,11 @@ export interface IRecording extends IFileOutput {
     /**
      * Starts recording with the configured container and encoders. Receives output events
      * through signalHandler, including a stop event for native startup failures.
-     * @throws {Error} If the recording is already active, its configuration is invalid, or
-     * the installed OBS build or selected codecs do not support the requested Hybrid writer.
+     * Restarting the same instance after a native stop waits up to one second for OBS to
+     * release the previous recording's encoders. A timeout leaves the instance available for retry.
+     * @throws {Error} If the recording is already active, the previous stop times out,
+     * the configuration is invalid, or the installed OBS build or selected codecs do not
+     * support the requested Hybrid writer.
      */
     start(): void,
     stop(force?: boolean): void,

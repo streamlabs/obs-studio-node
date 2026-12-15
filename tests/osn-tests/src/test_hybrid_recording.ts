@@ -108,9 +108,15 @@ describe('Hybrid recording', function () {
                 await waitForFrames(18);
             }
         });
-        expect(path.normalize(recording.lastFile())).to.equal(split !== null ? second : first);
+        if (split === null) {
+            await withRecording(recording, async () => {
+                expect(() => recording.start()).to.throw(/Recording is already active/);
+                await waitForFrames(36);
+            });
+        }
+        expect(path.normalize(recording.lastFile())).to.equal(second);
         checkFile(first, extension, hybrid, bFrames);
-        if (split !== null) checkFile(second, extension, hybrid, bFrames);
+        checkFile(second, extension, hybrid, bFrames);
     }
 
     function listedRecordingFormats(mode: string): string[] {
@@ -335,7 +341,7 @@ describe('Hybrid recording', function () {
             checkFile(file, extension, true, false);
         });
 
-        it(`${mode} switches between Hybrid MP4, Hybrid MOV and ordinary MP4 and finalizes split files`, async () => {
+        it(`${mode} switches between Hybrid MP4, Hybrid MOV and ordinary MP4 with splits and immediate restarts`, async () => {
             const simple = mode === 'Simple' ? osn.SimpleRecordingFactory.create() : undefined;
             const advanced = mode === 'Advanced' ? osn.AdvancedRecordingFactory.create() : undefined;
             const recording = simple || advanced;

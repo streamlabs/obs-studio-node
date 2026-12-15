@@ -8,8 +8,10 @@
 #include "osn-recording.hpp"
 #include "shared.hpp"
 #include <util/platform.h>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -24,13 +26,15 @@
 // disk-only check sees nothing and hands out the same name.
 
 namespace {
+using namespace std::chrono_literals;
+
 class FilenameOutputs {
 public:
-	FilenameOutputs()
+	explicit FilenameOutputs(const char *type = "mp4_output")
 	{
 		REQUIRE(obs_startup("en-US", nullptr, nullptr));
 		obs_output_info writer{};
-		writer.id = "mp4_output";
+		writer.id = type;
 		writer.flags = OBS_OUTPUT_ENCODED;
 		writer.get_name = [](void *) { return "Filename reservation test"; };
 		writer.create = [](obs_data_t *, obs_output_t *output) -> void * {
@@ -39,8 +43,12 @@ public:
 			return output;
 		};
 		writer.destroy = [](void *) {};
-		writer.start = [](void *) { return false; };
-		writer.stop = [](void *, uint64_t) {};
+		writer.start = [](void *data) { return obs_output_begin_data_capture(static_cast<obs_output_t *>(data), 0); };
+		writer.stop = [](void *data, uint64_t) {
+			auto *output = static_cast<obs_output_t *>(data);
+			obs_output_end_data_capture(output);
+			obs_output_signal_write(output, "wrote");
+		};
 		writer.encoded_packet = [](void *, encoder_packet *) {};
 		obs_register_output(&writer);
 		first = obs_output_create(writer.id, "first", nullptr, nullptr);
@@ -63,6 +71,34 @@ public:
 	obs_output_t *second;
 };
 
+// libobs clears active only after every deactivate handler returns.
+class PauseDeactivation {
+public:
+	explicit PauseDeactivation(obs_output_t *output) : handler(obs_output_get_signal_handler(output))
+	{
+		signal_handler_connect(handler, "deactivate", Pause, this);
+	}
+
+	~PauseDeactivation()
+	{
+		resume.set_value();
+		signal_handler_disconnect(handler, "deactivate", Pause, this);
+	}
+
+	std::promise<void> reached;
+
+private:
+	static void Pause(void *data, calldata_t *)
+	{
+		auto &gate = *static_cast<PauseDeactivation *>(data);
+		gate.reached.set_value();
+		gate.resume.get_future().wait_for(5s);
+	}
+
+	signal_handler_t *handler;
+	std::promise<void> resume;
+};
+
 std::string resolve(const std::string &path, obs_output_t *owner, bool noSpace = false, bool allowOverwrite = false)
 {
 	std::string resolved = path;
@@ -81,6 +117,60 @@ std::string reserveSplit(obs_output_t *owner, const std::string &path)
 	REQUIRE_FALSE(result.empty());
 	return result;
 }
+}
+
+TEST_CASE("Recording restart waits for native deactivation after stop and wrote", "[file-output][recording-restart]")
+{
+	FilenameOutputs outputs("ffmpeg_muxer");
+	osn::Recording recording;
+	recording.SetOutput(outputs.first);
+	recording.StartOutput();
+	REQUIRE(obs_output_active(outputs.first));
+
+	std::future<const char *> restart;
+	{
+		PauseDeactivation gate(outputs.first);
+		obs_output_stop(outputs.first);
+		REQUIRE(gate.reached.get_future().wait_for(2s) == std::future_status::ready);
+		for (const char *name : {"start", "stopping", "stop", "wrote"}) {
+			auto signal = recording.PopReceivedSignal();
+			REQUIRE(signal.has_value());
+			CHECK(signal->signal == name);
+		}
+		REQUIRE(obs_output_active(outputs.first));
+		restart = std::async(std::launch::async, [&] { return recording.PrepareOutput("ffmpeg_muxer"); });
+		CHECK(restart.wait_for(50ms) == std::future_status::timeout);
+	}
+
+	REQUIRE(restart.get() == nullptr);
+	REQUIRE(recording.GetOutput() == outputs.first);
+	REQUIRE_FALSE(obs_output_active(outputs.first));
+	const std::string path = "C:/osn-test/restarted.mp4";
+	REQUIRE(resolve(path, outputs.first) == path);
+	recording.StartOutput();
+	REQUIRE(obs_output_active(outputs.first));
+	const char *duplicate = recording.PrepareOutput("ffmpeg_muxer");
+	REQUIRE(duplicate != nullptr);
+	CHECK(std::string(duplicate) == "Recording is already active.");
+	CHECK(resolve(path, outputs.second, true, true) == "C:/osn-test/restarted_2.mp4");
+	obs_output_stop(outputs.first);
+}
+
+TEST_CASE("Recording restart times out without replacing a writer still shutting down", "[file-output][recording-restart]")
+{
+	FilenameOutputs outputs("ffmpeg_muxer");
+	osn::Recording recording;
+	recording.SetOutput(outputs.first);
+	recording.StartOutput();
+	REQUIRE(obs_output_active(outputs.first));
+	PauseDeactivation gate(outputs.first);
+	obs_output_stop(outputs.first);
+	REQUIRE(gate.reached.get_future().wait_for(2s) == std::future_status::ready);
+	const char *error = recording.PrepareOutput("ffmpeg_output");
+	REQUIRE(error != nullptr);
+	CHECK_THAT(error, Catch::Matchers::ContainsSubstring("still stopping"));
+	CHECK(recording.GetOutput() == outputs.first);
+	CHECK(obs_output_active(outputs.first));
 }
 
 TEST_CASE_METHOD(FilenameOutputs, "FindBestFilename avoids a path claimed by another live output", "[file-output]")

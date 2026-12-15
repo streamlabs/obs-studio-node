@@ -70,6 +70,12 @@ public:
 protected:
 	virtual void OnStartFailed() {}
 
+	bool HasReceivedStop()
+	{
+		std::lock_guard lock(m_mtxOutputStop);
+		return m_outputStopped;
+	}
+
 private:
 	friend void OutputSignalCallback(void *data, calldata_t *params);
 
