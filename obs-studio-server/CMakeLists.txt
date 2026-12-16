@@ -596,13 +596,15 @@ ENDIF()
 if(WIN32)
 	add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
 		COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:OBS::cef-bootstrap-win>" "$<TARGET_FILE_DIR:${PROJECT_NAME}>/obs64.exe"
+		COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:OBS::cef-bootstrap-win>" "$<TARGET_FILE_DIR:${PROJECT_NAME}>/default-obs64.exe"
 		COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${OBS_CEF_CHROME_ELF}" "$<TARGET_FILE_DIR:${PROJECT_NAME}>/chrome_elf.dll"
-		COMMENT "Stage the CEF bootstrap launcher beside obs64.dll"
+		COMMENT "Stage the Windows CEF launchers"
 	)
 	add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
 		COMMAND ${CMAKE_SOURCE_DIR}/dependency_checker/check_dependencies.cmd $<TARGET_FILE:obs-studio-server> ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR} $<CONFIG>
 	)
 	add_custom_command(TARGET osn-cef-bootstrap POST_BUILD
+		COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:osn-cef-bootstrap>" "$<TARGET_FILE_DIR:osn-cef-bootstrap>/default-obs64.dll"
 		COMMAND ${CMAKE_SOURCE_DIR}/dependency_checker/check_dependencies.cmd $<TARGET_FILE:osn-cef-bootstrap> ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR} $<CONFIG>
 	)
 endif()
@@ -651,6 +653,9 @@ if (WIN32)
     # sandbox bootstrap's launcher and matching chrome_elf.dll.
     install(TARGETS obs-studio-server osn-cef-bootstrap RUNTIME DESTINATION "./" PERMISSIONS ${PROGRAM_PERMISSIONS_DEFAULT} COMPONENT Runtime)
     install(FILES "$<TARGET_FILE:OBS::cef-bootstrap-win>" DESTINATION "./" RENAME "obs64.exe" COMPONENT Runtime)
+    # CEF loads the sibling DLL with the same basename as the running executable.
+    install(FILES "$<TARGET_FILE:OBS::cef-bootstrap-win>" DESTINATION "./" RENAME "default-obs64.exe" COMPONENT Runtime)
+    install(FILES "$<TARGET_FILE:osn-cef-bootstrap>" DESTINATION "./" RENAME "default-obs64.dll" COMPONENT Runtime)
     install(FILES "${OBS_CEF_CHROME_ELF}" DESTINATION "./" COMPONENT Runtime)
 else ()
 	install(

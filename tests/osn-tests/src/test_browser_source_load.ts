@@ -179,6 +179,16 @@ describe(testName, () => {
         expect(subsystem, 'obs64.exe PE subsystem').to.equal(2); // IMAGE_SUBSYSTEM_WINDOWS_GUI
     });
 
+    it('Packages the same CEF launcher and DLL for both Windows GPU settings', function () {
+        if (process.platform !== 'win32') this.skip();
+
+        for (const extension of ['exe', 'dll']) {
+            const standard = fs.readFileSync(path.join(osn.wd, `obs64.${extension}`));
+            const alternate = fs.readFileSync(path.join(osn.wd, `default-obs64.${extension}`));
+            expect(alternate.equals(standard), `default-obs64.${extension}`).to.be.true;
+        }
+    });
+
     it('Browser source loads its page after the first source is released during startup', async function () {
         this.timeout(120000);
 

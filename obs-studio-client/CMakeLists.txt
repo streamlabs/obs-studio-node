@@ -199,7 +199,7 @@ if(BUILD_TESTING)
     )
 
     if(WIN32)
-        target_sources(obs_studio_client_unit_tests PRIVATE "tests/virtualcam-registration-test.cpp")
+        target_sources(obs_studio_client_unit_tests PRIVATE "tests/virtualcam-registration-test.cpp" "tests/server-images-win-test.cpp")
     endif()
 
     target_include_directories(

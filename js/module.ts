@@ -480,11 +480,10 @@ export interface ICropInfo {
 
 export interface IIPC {
     /**
-     * Set the path and optionally working directory for the IPC server binary.
-     * @param binaryPath - Path to the binary file to be executed
-     * @param workingDirectoryPath - Path to the directory where it is executed in.
-	 * @throws SyntaxError if an invalid number of parameters is given.
-	 * @throws TypeError if a parameter is of invalid type.
+     * Configures subsequent host() calls without changing an active connection.
+     * @param binaryPath - Path to the bundled server or a custom executable.
+     * @param workingDirectoryPath - Optional working directory for the server.
+     * @throws Error if the argument count is wrong or an argument is not a string.
      */
 	setServerPath(binaryPath: string, workingDirectoryPath?: string): void;
 
@@ -498,11 +497,13 @@ export interface IIPC {
 	connect(uri: string): void;
 
     /**
-     * Hosts a new server and connects to it.
-     * @param uri - URI for the server.
-	 * @throws SyntaxError if an invalid number of parameters is given.
-	 * @throws TypeError if a parameter is of invalid type.
-	 * @throws Error if it failed to host and connect.
+     * Starts the server and connects to it. Call disconnect() to end the session.
+     * On Windows, disabling "Force GPU as render device" selects the bundled
+     * default-obs64 launcher at startup when available. An explicit Windows GPU
+     * preference for obs64.exe takes precedence. Custom executables are unchanged.
+     * @param uri - IPC address to use for this session.
+     * @returns EIPCError.NORMAL_EXIT on success or a nonzero error code on failure.
+     * @throws Error if the call does not supply exactly one string.
      */
 	host(uri: string): EIPCError;
 

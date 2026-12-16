@@ -367,8 +367,8 @@ jobs:
           $events = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000; StartTime = (Get-Date).AddHours(-1) } -ErrorAction SilentlyContinue
           foreach ($event in $events) {
             $fields = $event.Properties
-            if ($fields[0].Value -eq 'obs64.exe') {
-              Write-Host "obs64.exe faulted in $($fields[3].Value), exception $($fields[6].Value), offset $($fields[7].Value)"
+            if ($fields[0].Value -in 'obs64.exe', 'default-obs64.exe') {
+              Write-Host "$($fields[0].Value) faulted in $($fields[3].Value), exception $($fields[6].Value), offset $($fields[7].Value)"
             }
           }
           $profile = 'tests/osn-tests/osnData/slobs-client'
