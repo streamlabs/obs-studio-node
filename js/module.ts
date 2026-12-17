@@ -1882,7 +1882,16 @@ export interface IStreaming {
      * changing the output or its encoders.
      */
     getAvailableEncoders(): IEncoderOption[],
-    start(): void, // throws
+    /**
+     * Starts streaming with the assigned service. Each standard WHIP start uses an
+     * output-owned Opus encoder with the configured bitrate and audio mixer. Changing
+     * the service while stopped selects the new destination's encoder on the next start.
+     * @returns No value. The signal handler reports start and stop events, including
+     * failures during encoder initialization or connection.
+     * @throws {Error} If IPC or synchronous setup fails. Failure to prepare the WHIP
+     * encoder prevents this start and leaves the configured audio encoder or track intact.
+     */
+    start(): void,
     stop(force?: boolean): void,
     droppedFrames: number;
     totalFrames: number;
@@ -1927,6 +1936,10 @@ export interface IEncoderOption {
 }
 
 export interface ISimpleStreaming extends IStreaming {
+    /**
+     * Caller-owned encoder. Keep it alive while assigned or shared by recording or replay.
+     * WHIP reads its bitrate and mixer without replacing this reference.
+     */
     audioEncoder: IAudioEncoder,
     useAdvanced: boolean,
     customEncSettings: string
@@ -1939,6 +1952,7 @@ export interface ISimpleStreamingFactory {
 }
 
 export interface IAdvancedStreaming extends IStreaming {
+    /** One-based audio track. Standard streaming uses this track's mixer and bitrate, including for WHIP. */
     audioTrack: number,
     twitchTrack: number,
     rescaling: boolean,
