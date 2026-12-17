@@ -32,11 +32,6 @@ async function sample(pid, dir) {
       fs.writeFileSync(out + '-error.txt', error.message);
     }
   }));
-  for (const id of hosts) {
-    if (servers(pid).includes(id) && running(id)) {
-      try { process.kill(id, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') throw e; }
-    }
-  }
 }
 
 // Mocha cannot interrupt a synchronous native IPC call. Keep the timer out of Electron.
@@ -59,10 +54,19 @@ async function supervise(child, file, dir, capture = sample, limit = 60000, poll
       try {
         await capture(child.pid, dir);
       } finally {
-        if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-        if (!await Promise.race([done, sleep(4000)])) child.kill('SIGKILL');
+        if (child.exitCode === null && child.signalCode === null) {
+          // Freeze the client first. Killing obs64 by itself would unblock the exit
+          // wait and let the next test launch a new server during cleanup.
+          if (process.platform === 'darwin') {
+            child.kill('SIGSTOP');
+            for (const id of servers(child.pid).filter(running)) {
+              try { process.kill(id, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') throw e; }
+            }
+          }
+          child.kill('SIGKILL');
+        }
       }
-      return { ...await done, stalled: stage?.stage || 'before host' };
+      return { ...await done, stalled: stage?.stage || 'before host', attempt: stage?.attempt };
     }
   }
 }
@@ -72,7 +76,8 @@ function resultFor(label, mode, timeline, end) {
   const ready = timeline.filter(e => e.stage === 'ready');
   const starts = hosts.map(e => {
     const finish = ready.find(r => r.attempt === e.attempt);
-    return { suite: e.suite, gapMs: e.gapMs, priorPid: e.previousPidPresent,
+    const delay = timeline.find(r => r.stage === 'delay-finished' && r.attempt === e.attempt - 1);
+    return { suite: e.suite, gapMs: e.gapMs, priorPid: e.previousPidPresent, stillRunning: delay?.stillRunning,
       startupMs: finish ? finish.time - e.time : null };
   });
   const complete = starts.length === 4 && starts.every((s, i) => s.suite === expected[i] && s.startupMs !== null)

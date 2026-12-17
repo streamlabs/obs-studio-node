@@ -65,7 +65,7 @@ function trace(file, mode, getServers = servers, isRunning = running) {
       } else {
         throw Error('Unknown condition ' + mode);
       }
-      log('delay-finished', { delayMs: now() - disconnected });
+      log('delay-finished', { delayMs: now() - disconnected, stillRunning: mode === 'pause' && isRunning(pid) });
     },
   };
 }
