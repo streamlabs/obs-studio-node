@@ -44,7 +44,7 @@ public:
 	std::string customEncSettings;
 
 	void updateEncoders();
-	void start();
+	bool start(std::string &errorMessage);
 	void checkOutput();
 };
 

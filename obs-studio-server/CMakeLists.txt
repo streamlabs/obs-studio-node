@@ -672,6 +672,7 @@ if(BUILD_TESTING)
         "tests/test-memory-manager.cpp"
         "tests/test-osn-source.cpp"
         "tests/test-osn-encoder-settings.cpp"
+        "tests/test-osn-streaming-audio.cpp"
         "tests/test-osn-file-output.cpp"
         "tests/test-osn-multitrack-video-output.cpp"
         "tests/test-nodeobs-enhanced-broadcasting-vod.cpp"

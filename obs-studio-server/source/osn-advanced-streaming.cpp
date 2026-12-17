@@ -261,10 +261,15 @@ void osn::IAdvancedStreaming::SetOutputHeight(void *data, const int64_t id, cons
 
 static bool setAudioEncoder(osn::AdvancedStreaming *streaming)
 {
-	if (!osn::IAudioTrack::GetTrackConfig(streaming->audioTrack))
+	const auto *audioTrack = osn::IAudioTrack::GetTrackConfig(streaming->audioTrack);
+	if (!audioTrack)
 		return false;
 
 	const uint32_t mixerIndex = osn::IAudioTrack::GetMixerIndex(streaming->audioTrack);
+	const char *name = audioTrack->name.empty() ? "audio-encoder-streaming" : audioTrack->name.c_str();
+	if (streaming->IsWhipOutput())
+		return streaming->AttachWhipAudioEncoder(name, mixerIndex, audioTrack->bitrate);
+
 	if (streaming->audioEncoder && streaming->audioEncoderTrack != mixerIndex) {
 		if (obs_encoder_active(streaming->audioEncoder))
 			return false;
@@ -278,14 +283,10 @@ static bool setAudioEncoder(osn::AdvancedStreaming *streaming)
 		streaming->audioEncoder = osn::IAudioTrack::CreateEncoderForTrack(streaming->audioTrack, "audio-encoder-streaming");
 		streaming->audioEncoderTrack = mixerIndex;
 	} else if (!obs_encoder_active(streaming->audioEncoder)) {
-		osn::AudioTrack *audioTrack = osn::IAudioTrack::GetTrackConfig(streaming->audioTrack);
-		if (audioTrack) {
-			obs_data_t *settings = obs_data_create();
-			obs_data_set_int(settings, "bitrate", audioTrack->bitrate);
-			obs_encoder_update(streaming->audioEncoder, settings);
-			obs_encoder_set_name(streaming->audioEncoder, audioTrack->name.empty() ? "audio-encoder-streaming" : audioTrack->name.c_str());
-			obs_data_release(settings);
-		}
+		OBSDataAutoRelease settings = obs_data_create();
+		obs_data_set_int(settings, "bitrate", audioTrack->bitrate);
+		obs_encoder_update(streaming->audioEncoder, settings);
+		obs_encoder_set_name(streaming->audioEncoder, name);
 	}
 
 	if (!streaming->audioEncoder)
