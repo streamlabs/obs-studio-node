@@ -11,6 +11,10 @@ const retryContext = require('./retry_context.ts');
 
 loadTestEnv();
 
+const timing = process.env.STARTUP_TRACE
+    ? require('../../../ci/restart-timing.cjs').trace(process.env.STARTUP_TRACE, process.env.RESTART_MODE)
+    : undefined;
+
 // Interfaces
 export interface IPerformanceState {
     CPU: number;
@@ -111,6 +115,7 @@ export class OBSHandler {
         logInfo(this.osnTestName, 'Initializing OBS');
 
         try {
+            timing?.start(this.osnTestName);
             const exitCode = osn.NodeObs.IPC.host(this.pipeName);
             if (exitCode !== osn.EVideoCodes.Success) {
                 if (exitCode === osn.EIPCError.OTHER_ERROR) {
@@ -118,7 +123,9 @@ export class OBSHandler {
                 }
                 throw Error(`OBS IPC host failed with code ${exitCode}. See osn.EIPCError for more details.`);
             }
+            timing?.log('working-directory');
             osn.NodeObs.SetWorkingDirectory(this.workingDirectory);
+            timing?.log('initAPI');
             initResult = osn.NodeObs.OBS_API_initAPI({
                 language: this.language,
                 appDataPath: this.obsPath,
@@ -133,6 +140,7 @@ export class OBSHandler {
             throw Error('OBS process initialization failed with code ' + initResult);
         }
 
+        timing?.ready();
         logInfo(this.osnTestName, 'OBS started successfully');
     }
 
@@ -155,7 +163,9 @@ export class OBSHandler {
 
         try {
             osn.NodeObs.OBS_service_removeCallback();
+            timing?.log('disconnect');
             osn.NodeObs.IPC.disconnect();
+            timing?.disconnected();
         } catch (e) {
             throw Error('Exception when shutting down OBS process: ' + e);
         }

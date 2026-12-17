@@ -1,0 +1,49 @@
+name: Intel OSN startup experiment
+
+on:
+  push:
+    branches: ['tmp/osn-intel-startup-pause']
+
+permissions:
+  contents: read
+
+jobs:
+  restart:
+    name: Compare immediate restart, two seconds and process exit
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+      - name: Install the tagged test dependencies
+        run: |
+          test "$(uname -m)" = x86_64
+          corepack enable
+          corepack prepare yarn@4.14.1 --activate
+          yarn install --immutable
+      - name: Verify and unpack the released Intel binaries
+        run: |
+          file=osn-0.28.0test13-release-osx-x86_64.tar.gz
+          curl -fsSL --retry 3 -o "$file" "https://s3-us-west-2.amazonaws.com/obsstudionodes3.streamlabs.com/$file"
+          echo "387df931fd04c616e64f16c4d00f088fa16aedcd327f20ca87cfae9bd5b62000  $file" | shasum -a 256 -c -
+          sdk=streamlabs-build.app/distribute/obs-studio-node
+          mkdir -p streamlabs-build.app/distribute tests/osn-tests/{osn,osnData/slobs-client}
+          tar -xzf "$file" -C streamlabs-build.app/distribute
+          test -x "$sdk/bin/obs64"
+          test "$(node -p "require('./$sdk/package.json').version")" = 0.28.0test13
+          printf "export * from '%s/index';\nexport const wd = '%s';\n" "$PWD/$sdk" "$PWD/$sdk" > tests/osn-tests/osn/index.ts
+      - name: Run the three restart conditions in rotating order
+        timeout-minutes: 33
+        run: node ci/intel-startup.cjs
+      - name: Keep diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: intel-startup-${{ github.run_attempt }}
+          path: startup-results/
+          retention-days: 7
+          if-no-files-found: warn
