@@ -224,6 +224,12 @@ else()
         URL ${OSN_LIBOBS_URL}
         UPDATE_DISCONNECTED 1
     )
+
+    # CMake keeps install/ when the archive also contains a top-level _deps/ directory.
+    if(WIN32 AND NOT EXISTS "${libobs_SOURCE_DIR}/cmake/libobsConfig.cmake"
+       AND EXISTS "${libobs_SOURCE_DIR}/install/cmake/libobsConfig.cmake")
+        set(libobs_SOURCE_DIR "${libobs_SOURCE_DIR}/install")
+    endif()
 endif()
 
 list(APPEND CMAKE_PREFIX_PATH "${libobs_SOURCE_DIR}" "${libobs_SOURCE_DIR}/cmake")
@@ -233,7 +239,7 @@ endif()
 list(REMOVE_DUPLICATES CMAKE_PREFIX_PATH)
 
 if (WIN32)
-	include("${libobs_SOURCE_DIR}/cmake/LibObsConfig.cmake")
+	include("${libobs_SOURCE_DIR}/cmake/libobsConfig.cmake")
 elseif(APPLE)
 	include("${libobs_SOURCE_DIR}/Frameworks/libobs.Framework/Resources/cmake/LibobsConfig.cmake")
 endif()
