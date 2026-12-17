@@ -107,6 +107,7 @@ describe('RTMP test receiver', () => {
             expect(next.snapshot()).to.deep.equal([]);
             const failure = await next.waitForMedia({ videoPackets: 1 }, 20).then(() => '', error => error.message);
             expect(failure).to.contain('Timed out waiting for RTMP media');
+            expect(next.mediaSummary()).to.equal('vertical audio packets=0, video packets=0');
             server.assertHealthy();
         } finally { await server.close(); }
     });
@@ -140,6 +141,7 @@ describe('RTMP test receiver', () => {
                 encodeRtmpMessage(9, Buffer.from('1702000000', 'hex'), 1),
             ]));
             await session.waitForMedia({ audioPackets: 1 });
+            expect(session.mediaSummary()).to.equal('assertions audio packets=1 (0..0 ms), video packets=0');
             expect(() => expectAudioTracks(session, [0])).to.throw('audio track 0 header');
             expect(() => expectVideoFrames(session)).to.throw('video frames');
 
@@ -152,11 +154,14 @@ describe('RTMP test receiver', () => {
             expect(() => expectAudioTracks(session, [0, 1])).to.throw('audio track 1 frames');
             expect(() => expectVideoFrames(session)).to.throw('video frames');
 
-            client.write(Buffer.concat([
-                encodeRtmpMessage(8, Buffer.from('95016d70346101ff', 'hex'), 1),
-                encodeRtmpMessage(9, Buffer.from('2701000000ff', 'hex'), 1),
-            ]));
+            const audio = encodeRtmpMessage(8, Buffer.from('95016d70346101ff', 'hex'), 1);
+            const video = encodeRtmpMessage(9, Buffer.from('2701000000ff', 'hex'), 1);
+            // Set the 24-bit timestamps in the RTMP message headers.
+            audio.writeUIntBE(46, 1, 3);
+            video.writeUIntBE(67, 1, 3);
+            client.write(Buffer.concat([audio, video]));
             await session.waitForMedia({ audioPackets: 3, videoPackets: 1 });
+            expect(session.mediaSummary()).to.equal('assertions audio packets=3 (0..46 ms), video packets=1 (67..67 ms)');
             expectAudioTracks(session, [1, 0]);
             expectVideoFrames(session);
             expect(() => expectAudioTracks(session, [0])).to.throw('audio tracks');
