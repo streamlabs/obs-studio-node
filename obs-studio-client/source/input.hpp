@@ -57,6 +57,7 @@ public:
 	void SetAudioMixers(const Napi::CallbackInfo &info, const Napi::Value &value);
 	Napi::Value GetMonitoringType(const Napi::CallbackInfo &info);
 	void SetMonitoringType(const Napi::CallbackInfo &info, const Napi::Value &value);
+	Napi::Value SetMonitoringEnabled(const Napi::CallbackInfo &info);
 	Napi::Value GetDeinterlaceFieldOrder(const Napi::CallbackInfo &info);
 	void SetDeinterlaceFieldOrder(const Napi::CallbackInfo &info, const Napi::Value &value);
 	Napi::Value GetDeinterlaceMode(const Napi::CallbackInfo &info);

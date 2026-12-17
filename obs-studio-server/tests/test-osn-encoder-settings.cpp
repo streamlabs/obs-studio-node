@@ -5,10 +5,12 @@
 #include <vector>
 
 #include "nodeobs_configManager.hpp"
+#include "nodeobs_service.h"
 #include "nodeobs_settings.h"
 #include "obs-setup.hpp"
 #include "osn-encoders.hpp"
 #include "osn-error.hpp"
+#include "osn-simple-recording.hpp"
 #include "osn-video-encoder.hpp"
 #include "scoped-helpers.hpp"
 
@@ -25,6 +27,76 @@ std::string readSimpleStreamingSettings()
 }
 
 } // namespace
+
+TEST_CASE("Simple recording follows the active audio layout until the caller sets a bitrate", "[encoder-settings]")
+{
+	osn::tests::ObsSetup setupOBS;
+	OBSEncoderAutoRelease video = obs_video_encoder_create("obs_x264", "test-recording-video", nullptr, nullptr);
+	OBSEncoderAutoRelease audio = obs_audio_encoder_create("ffmpeg_aac", "test-recording-audio", nullptr, 0, nullptr);
+	REQUIRE(video);
+	REQUIRE(audio);
+	osn::SimpleRecording recording;
+	recording.quality = osn::RecQuality::HighQuality;
+	recording.videoEncoder = video;
+	recording.audioEncoder = audio;
+	OBSDataAutoRelease settings = obs_encoder_get_settings(audio);
+
+	auto checkBitrate = [&](speaker_layout layout, int expected) {
+		obs_audio_info info{48000, layout};
+		REQUIRE(obs_reset_audio(&info));
+		recording.UpdateEncoders();
+		CHECK(obs_data_get_int(settings, "bitrate") == expected);
+	};
+	checkBitrate(SPEAKERS_MONO, 96);
+	checkBitrate(SPEAKERS_5POINT1, 576);
+	checkBitrate(SPEAKERS_STEREO, 192);
+	OBSDataAutoRelease overrideSettings = obs_data_create();
+	obs_data_set_int(overrideSettings, "bitrate", 256);
+	obs_encoder_update(audio, overrideSettings);
+	checkBitrate(SPEAKERS_7POINT1, 256);
+}
+
+TEST_CASE("Legacy Simple recording applies the surround bitrate to its selected audio codec", "[encoder-settings]")
+{
+	osn::tests::ObsSetup setupOBS;
+	obs_audio_info info{48000, SPEAKERS_5POINT1};
+	REQUIRE(obs_reset_audio(&info));
+	for (const char *codec : {"aac", "opus"}) {
+		const std::string id = std::string("ffmpeg_") + codec;
+		osn::tests::ScopedConfigValue selected(ConfigManager::getInstance().getBasic(), "SimpleOutput", "RecAEncoder", id.c_str());
+		OBS_service::updateAudioRecordingEncoder(true);
+		const std::string name = std::string("simple_audio_recording_") + codec;
+		OBSEncoderAutoRelease encoder = obs_get_encoder_by_name(name.c_str());
+		REQUIRE(encoder);
+		CHECK(std::string(obs_get_encoder_codec(obs_encoder_get_id(encoder))) == codec);
+		OBSDataAutoRelease settings = obs_encoder_get_settings(encoder);
+		CHECK(obs_data_get_int(settings, "bitrate") == 576);
+	}
+}
+
+TEST_CASE("Missing NVENC diagnoses require a completed probe with an explicit cause", "[encoder-diagnostic]")
+{
+	using osn::EncoderUtils::getNvencFailureReason;
+	const char *outdated = "[general]\nreason=outdated_driver\nnvenc_supported=false\n[av1]\ncodec_supported=0\n";
+	const char *noAv1 = "[general]\nnvenc_supported=true\n[av1]\ncodec_supported=0\n";
+	CHECK(std::string(getNvencFailureReason(1, outdated, true)) == "outdated_driver");
+	CHECK(std::string(getNvencFailureReason(0, noAv1, true)) == "unsupported_av1");
+	CHECK(std::string(getNvencFailureReason(0, noAv1, false)) == "unknown");
+	CHECK(std::string(getNvencFailureReason(2, outdated, true)) == "unknown");
+	CHECK(std::string(getNvencFailureReason(1, "[general]\nreason=no_devices\nnvenc_supported=false\n[av1]\ncodec_supported=0\n", true)) == "unknown");
+	CHECK(std::string(getNvencFailureReason(0, "[general]\nnvenc_supported=true\n", true)) == "unknown");
+	CHECK(std::string(getNvencFailureReason(0, "[general]\nnvenc_supported=true\n[av1]\ncodec_supported=1\n", true)) == "unknown");
+}
+
+TEST_CASE("Missing NVENC lookup before OBS startup returns a name without a diagnosis", "[encoder-diagnostic]")
+{
+	REQUIRE_FALSE(obs_initialized());
+	std::vector<ipc::value> response;
+	osn::VideoEncoder::GetMissingEncoderInfo(nullptr, 0, {ipc::value("obs_nvenc_av1_tex")}, response);
+	REQUIRE(response.size() == 3);
+	CHECK(response[1].value_str == "NVIDIA NVENC AV1");
+	CHECK(response[2].value_str == "unknown");
+}
 
 TEST_CASE("Encoder settings preserve native defaults during creation and replacement", "[encoder-settings]")
 {

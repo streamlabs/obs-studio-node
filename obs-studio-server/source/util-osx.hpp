@@ -24,6 +24,8 @@
 
 class UtilObjCInt;
 
+std::string recordingFilenameKey(const std::string &name, bool caseSensitive);
+
 class UtilInt {
 public:
 	UtilInt(void);

@@ -59,6 +59,7 @@ Napi::Object osn::Input::Init(Napi::Env env, Napi::Object exports)
 			     InstanceAccessor("syncOffset", &osn::Input::GetSyncOffset, &osn::Input::SetSyncOffset),
 			     InstanceAccessor("audioMixers", &osn::Input::GetAudioMixers, &osn::Input::SetAudioMixers),
 			     InstanceAccessor("monitoringType", &osn::Input::GetMonitoringType, &osn::Input::SetMonitoringType),
+			     InstanceMethod("setMonitoringEnabled", &osn::Input::SetMonitoringEnabled),
 			     InstanceAccessor("deinterlaceFieldOrder", &osn::Input::GetDeinterlaceFieldOrder, &osn::Input::SetDeinterlaceFieldOrder),
 			     InstanceAccessor("deinterlaceMode", &osn::Input::GetDeinterlaceMode, &osn::Input::SetDeinterlaceMode),
 			     InstanceAccessor("filters", &osn::Input::Filters, nullptr),
@@ -520,6 +521,25 @@ void osn::Input::SetMonitoringType(const Napi::CallbackInfo &info, const Napi::V
 
 	auto response = conn->call_synchronous_helper("Input", "SetMonitoringType", {ipc::value((uint64_t)this->sourceId), ipc::value(audiomixers)});
 	ValidateResponse(info, response);
+}
+
+Napi::Value osn::Input::SetMonitoringEnabled(const Napi::CallbackInfo &info)
+{
+	if (!info[0].IsBoolean()) {
+		Napi::TypeError::New(info.Env(), "enabled must be a boolean").ThrowAsJavaScriptException();
+		return info.Env().Undefined();
+	}
+
+	auto conn = GetConnection(info);
+	if (!conn)
+		return info.Env().Undefined();
+
+	auto response = conn->call_synchronous_helper("Input", "SetMonitoringEnabled",
+						      {ipc::value((uint64_t)this->sourceId), ipc::value((uint32_t)info[0].ToBoolean().Value())});
+	if (!ValidateResponse(info, response))
+		return info.Env().Undefined();
+
+	return Napi::Number::New(info.Env(), response[1].value_union.i32);
 }
 
 Napi::Value osn::Input::GetDeinterlaceFieldOrder(const Napi::CallbackInfo &info)

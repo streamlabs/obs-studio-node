@@ -59,7 +59,7 @@ describe(testName, function () {
         header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34); header.write('data', 36); header.writeUInt32LE(pcm.length, 40);
         fs.writeFileSync(toneFile, Buffer.concat([header, pcm]));
         const videoInfo = {
-            fpsNum: 30, fpsDen: 1, baseWidth: 320, baseHeight: 180, outputWidth: 320, outputHeight: 180,
+            fpsNum: 15, fpsDen: 1, baseWidth: 320, baseHeight: 180, outputWidth: 320, outputHeight: 180,
             outputFormat: osn.EVideoFormat.NV12, colorspace: osn.EColorSpace.CS709,
             range: osn.ERangeType.Partial, scaleType: osn.EScaleType.Bilinear, fpsType: osn.EFPSType.Fractional,
         };
@@ -138,6 +138,11 @@ describe(testName, function () {
         return item;
     }
 
+    function mediaFailure(error: Error, phase: string): never {
+        error.message += ` [${phase} | ${sessions.map(session => session.mediaSummary()).join(' | ')}]`;
+        throw error;
+    }
+
     async function start(mode: TStreamingMode, root: osn.IScene, verticalTrack = 1) {
         osn.Global.setOutputSource(0, root);
         source.restart();
@@ -152,7 +157,8 @@ describe(testName, function () {
             await output.start();
             sessions.push(await receiver.waitForPublish(name));
         }
-        await Promise.all(sessions.map(session => session.waitForMedia({ audioPackets: 25, videoPackets: 15 })));
+        await Promise.all(sessions.map(session => session.waitForMedia({ audioPackets: 25, videoPackets: 15 })))
+            .catch(error => mediaFailure(error, 'startup'));
     }
 
     async function measure(label: string): Promise<number[]> {
@@ -160,17 +166,20 @@ describe(testName, function () {
         // Drain queued RTMP data before using the latest packet timestamp as the phase anchor.
         await new Promise<void>(resolve => setTimeout(resolve, settlingMs));
         const values = await Promise.all(sessions.map(async session => {
-            const audioFrames = () => session.snapshot().filter(packet => packet.kind === 'audio' && packet.packetType === 1);
-            const initial = audioFrames();
+            const initial = session.audioFrames();
             const begin = initial[initial.length - 1].timestamp + settlingMs;
             const end = begin + windowMs;
             const deadline = Date.now() + 10000;
             let frames = initial;
-            while (frames[frames.length - 1].timestamp < end) {
-                const remaining = end - frames[frames.length - 1].timestamp;
-                await session.waitForMedia({ audioPackets: frames.length + Math.max(1, Math.floor(remaining / 24)) }, Math.max(1, deadline - Date.now()));
-                frames = audioFrames();
-                if (Date.now() >= deadline && frames[frames.length - 1].timestamp < end) throw new Error(`Timed out capturing ${label}`);
+            try {
+                while (frames[frames.length - 1].timestamp < end) {
+                    const remaining = end - frames[frames.length - 1].timestamp;
+                    await session.waitForMedia({ audioPackets: frames.length + Math.max(1, Math.floor(remaining / 24)) }, Math.max(1, deadline - Date.now()));
+                    frames = session.audioFrames();
+                    if (Date.now() >= deadline && frames[frames.length - 1].timestamp < end) throw new Error(`Timed out capturing ${label}`);
+                }
+            } catch (error) {
+                mediaFailure(error, `${label} ${session.streamKey} target ${begin}..${end} ms`);
             }
             expectAudioTracks(session, [0]); expectVideoFrames(session);
             const packets = session.snapshot().filter(packet => packet.kind === 'audio' &&

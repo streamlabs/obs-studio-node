@@ -45,8 +45,10 @@ std::wstring utfWorkingDir = L"";
 	}()
 
 #ifdef _WIN32
+#include "gpu-preference-win.hpp"
+#include "osn-common.hpp"
+#include "server-images-win.hpp"
 #include <direct.h>
-#include <psapi.h>
 #include <tlhelp32.h>
 #include <wchar.h>
 #include <windows.h>
@@ -103,53 +105,6 @@ ProcessInfo open_process(uint64_t handle, DWORD &error)
 bool close_process(ProcessInfo pi)
 {
 	return !!CloseHandle((HANDLE)pi.handle);
-}
-
-/* Credit to this dude: https://stackoverflow.com/a/28056007/2255625 */
-/* Basically Win32 doesn't provide a way to fetch the length of the
- * name of a module because it's a C-string */
-std::string get_process_name(ProcessInfo pi)
-{
-	LPWSTR lpBuffer = NULL;
-	DWORD dwBufferLength = 256;
-	HANDLE hProcess = (HANDLE)pi.handle;
-	HMODULE hModule;
-	DWORD unused1;
-	BOOL bSuccess;
-
-	/* We rely on undocumented behavior here where
-	 * enumerating a process' modules will provide
-	 * the process HMODULE first every time. */
-	bSuccess = EnumProcessModules(hProcess, &hModule, sizeof(hModule), &unused1);
-
-	if (!bSuccess)
-		return {};
-
-	while (32768 >= dwBufferLength) {
-		std::wstring lpBuffer(dwBufferLength, wchar_t());
-
-		DWORD dwReturnLength = GetModuleFileNameExW(hProcess, hModule, &lpBuffer[0], dwBufferLength);
-
-		if (!dwReturnLength)
-			return {};
-
-		if (dwBufferLength <= dwReturnLength) {
-			/* Increased buffer exponentially.
-			 * Notice this will eventually match
-			 * a perfect 32768 which is the max
-			 * length of an NTFS file path. */
-			dwBufferLength <<= 1;
-			continue;
-		}
-
-		/* Notice that these are expensive
-		 * but they do shrink the buffer to
-		 * match the string */
-		return from_utf16_wide_to_utf8(lpBuffer.data());
-	}
-
-	/* Path too long */
-	return {};
 }
 
 bool is_process_alive(ProcessInfo &pinfo)
@@ -218,28 +173,28 @@ static std::wstring normalize_image_path(const std::wstring &path)
 	return full;
 }
 
-static bool is_server_image(DWORD pid, const std::wstring &server_path)
-{
-	HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-	if (!process)
-		return false;
+extern "C" IMAGE_DOS_HEADER __ImageBase;
 
+static std::filesystem::path addon_directory()
+{
+	std::wstring path(32768, L'\0');
+	DWORD len = GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), path.data(), static_cast<DWORD>(path.size()));
+	if (!len || len >= path.size())
+		return {};
+	path.resize(len);
+	return std::filesystem::path(path).parent_path();
+}
+
+static bool is_server_image(HANDLE process, const osn::ServerImages &images)
+{
 	std::wstring image(32768, wchar_t());
 	DWORD len = (DWORD)image.size();
-	bool match = false;
-	if (QueryFullProcessImageNameW(process, 0, &image[0], &len)) {
-		image.resize(len);
-		match = CompareStringOrdinal(image.c_str(), -1, server_path.c_str(), -1, TRUE) == CSTR_EQUAL;
-	}
-
-	CloseHandle(process);
-	return match;
+	return QueryFullProcessImageNameW(process, 0, image.data(), &len) && images.matches(image.c_str());
 }
 
 // A leftover server at a higher integrity level can't be opened for termination, so report it instead.
-static uint64_t find_unkillable_server()
+static uint64_t find_unkillable_server(const osn::ServerImages &images)
 {
-	const std::wstring server_path = normalize_image_path(from_utf8_to_utf16_wide(serverBinaryPath.c_str()));
 	const DWORD self = GetCurrentProcessId();
 
 	HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -250,7 +205,14 @@ static uint64_t find_unkillable_server()
 	PROCESSENTRY32W entry = {};
 	entry.dwSize = sizeof(entry);
 	for (BOOL ok = Process32FirstW(snapshot, &entry); ok; ok = Process32NextW(snapshot, &entry)) {
-		if (entry.th32ProcessID == self || !is_server_image(entry.th32ProcessID, server_path))
+		if (entry.th32ProcessID == self)
+			continue;
+		HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
+		if (!process)
+			continue;
+		const bool match = is_server_image(process, images);
+		CloseHandle(process);
+		if (!match)
 			continue;
 
 		DWORD open_error = 0;
@@ -269,21 +231,16 @@ static uint64_t find_unkillable_server()
 	CloseHandle(snapshot);
 	return found;
 }
-static void check_pid_file(std::string &pid_path)
+
+static void check_pid_file(std::string &pid_path, const osn::ServerImages &images)
 {
 	std::fstream::openmode mode = std::fstream::in | std::fstream::binary;
 
 	std::fstream pid_file(open_file(pid_path, mode));
 
-	union {
-		uint64_t pid;
-		char pid_char[sizeof(uint64_t)];
-	};
-
-	if (!pid_file)
+	uint64_t pid = 0;
+	if (!pid_file.read(reinterpret_cast<char *>(&pid), sizeof(pid)))
 		return;
-
-	pid_file.read(&pid_char[0], 8);
 
 	DWORD open_error = 0;
 	ProcessInfo pi = open_process(pid, open_error);
@@ -291,10 +248,7 @@ static void check_pid_file(std::string &pid_path)
 	if (pi.handle == 0)
 		return;
 
-	std::string name = get_process_name(pi);
-
-	/* FIXME TODO I don't like globals */
-	if (name == serverBinaryPath) {
+	if (is_server_image(reinterpret_cast<HANDLE>(pi.handle), images)) {
 		uint32_t dontcare = 0;
 		if (kill(pi, -1, dontcare)) {
 			// TerminateProcess is async; the old server may still hold the CEF cache lock.
@@ -332,12 +286,16 @@ std::shared_ptr<ipc::client> Controller::host(const std::string &uri)
 
 	const std::string version = GET_OSN_VERSION;
 
-	std::stringstream commandLine;
-	commandLine << "\"" << serverBinaryPath << "\"" << " " << uri << " " << version;
-
 	std::string workingDirectory;
 
 #ifdef WIN32
+	const auto configured = normalize_image_path(from_utf8_to_utf16_wide(serverBinaryPath.c_str()));
+	const osn::ServerImages images(configured, addon_directory());
+	const auto &selected = images.select(osn::ReadForceGpuAsRenderDevice());
+	const auto program = selected == configured ? serverBinaryPath : from_utf16_wide_to_utf8(selected.c_str());
+	std::stringstream commandLine;
+	commandLine << "\"" << program << "\" " << uri << " " << version;
+	commandLine << ' ' << osn::common::DISABLE_CEF_TEST_TRIALS;
 	if (serverWorkingPath.empty())
 		workingDirectory = get_working_directory();
 	else
@@ -349,10 +307,10 @@ std::shared_ptr<ipc::client> Controller::host(const std::string &uri)
 	std::string pid_path(get_temp_directory());
 	pid_path.append("server.pid");
 
-	check_pid_file(pid_path);
-	m_staleServerUnkillable = find_unkillable_server();
+	check_pid_file(pid_path, images);
+	m_staleServerUnkillable = find_unkillable_server(images);
 
-	procId = spawn(serverBinaryPath, commandLine.str(), workingDirectory);
+	procId = spawn(program, commandLine.str(), workingDirectory);
 	if (procId.id == 0) {
 		return nullptr;
 	}

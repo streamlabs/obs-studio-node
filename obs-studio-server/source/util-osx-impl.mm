@@ -28,6 +28,17 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 
+std::string recordingFilenameKey(const std::string &name, bool caseSensitive)
+{
+	@autoreleasepool {
+		NSString *key = [NSString stringWithUTF8String:name.c_str()];
+		if (!caseSensitive)
+			key = [key stringByFoldingWithOptions:NSCaseInsensitiveSearch locale:nil];
+		const char *normalized = key.fileSystemRepresentation;
+		return normalized ? normalized : name;
+	}
+}
+
 void UtilObjCInt::wait_terminate(void)
 {
 	const char *name = "/tmp/exit-slobs-crash-handler";
