@@ -40,7 +40,22 @@
 
 #define TOTALBYTES 8192
 #endif
+
+#if defined(__linux__)
+#include <cstdlib>
+#include <unistd.h>
+#endif
 enum VcamInstalledStatus : uint8_t { NotInstalled = 0, LegacyInstalled = 1, Installed = 2 };
+
+#if defined(__linux__)
+static bool linuxHasVirtualCameraPlugin()
+{
+	if (access("/sys/module/v4l2loopback", F_OK) == 0)
+		return true;
+
+	return system("PATH=\"$PATH:/sbin\" modinfo v4l2loopback >/dev/null 2>&1") == 0;
+}
+#endif
 
 bool service::isWorkerRunning = false;
 bool service::worker_stop = true;
@@ -539,6 +554,8 @@ Napi::Value service::OBS_service_isVirtualCamPluginInstalled(const Napi::Callbac
 #elif __APPLE__
 	bool isInstalled = g_util_osx->isPluginInstalled();
 	return Napi::Number::New(info.Env(), isInstalled ? VcamInstalledStatus::Installed : VcamInstalledStatus::NotInstalled);
+#elif defined(__linux__)
+	return Napi::Number::New(info.Env(), linuxHasVirtualCameraPlugin() ? VcamInstalledStatus::Installed : VcamInstalledStatus::NotInstalled);
 #else
 	return info.Env().Undefined();
 #endif

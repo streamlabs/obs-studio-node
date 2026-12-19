@@ -189,6 +189,12 @@ if(BUILD_TESTING)
   list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
 endif()
 
+if(UNIX AND NOT APPLE)
+  # Linux distributions already provide a correctly configured libcurl with
+  # their TLS backend. Building the embedded copy here would otherwise select
+  # the Windows-only Schannel backend on Linux.
+  find_package(CURL REQUIRED)
+else()
 FetchContent_Declare(
 	libcurl
 	URL https://curl.se/download/curl-7.88.1.tar.gz
@@ -224,8 +230,78 @@ if(TARGET libcurl)
   osn_target_uses_static_msvc_runtime(libcurl)
   osn_verify_msvc_runtime(libcurl "MultiThreaded")
 endif()
+endif()
 
-add_subdirectory(lib-streamlabs-ipc)
+if(UNIX AND NOT APPLE)
+  # lib-streamlabs-ipc's macOS backend is implemented with POSIX FIFOs and
+  # named semaphores, which Linux also provides. The pinned submodule only
+  # enables that backend for __APPLE__, so configure a platform-neutral copy
+  # in the build tree until the backend is upstreamed with POSIX guards.
+  set(OSN_IPC_LINUX_SOURCE "${CMAKE_BINARY_DIR}/lib-streamlabs-ipc-linux")
+  file(REMOVE_RECURSE "${OSN_IPC_LINUX_SOURCE}")
+  file(COPY "${CMAKE_SOURCE_DIR}/lib-streamlabs-ipc/" DESTINATION "${OSN_IPC_LINUX_SOURCE}")
+  file(REMOVE_RECURSE
+    "${OSN_IPC_LINUX_SOURCE}/.git"
+    "${OSN_IPC_LINUX_SOURCE}/tests"
+    "${OSN_IPC_LINUX_SOURCE}/third-party"
+  )
+  foreach(osn_ipc_patch_file IN ITEMS
+      "${OSN_IPC_LINUX_SOURCE}/include/ipc.hpp"
+      "${OSN_IPC_LINUX_SOURCE}/include/ipc-server.hpp"
+      "${OSN_IPC_LINUX_SOURCE}/source/ipc-server.cpp")
+    file(READ "${osn_ipc_patch_file}" osn_ipc_contents)
+    string(REPLACE "__APPLE__" "OS_IPC_POSIX" osn_ipc_contents "${osn_ipc_contents}")
+    string(REPLACE "ipc::value(0ull)" "ipc::value(uint64_t(0))" osn_ipc_contents "${osn_ipc_contents}")
+    string(REPLACE "#include <string>" "#include <string>\n#include <cstdint>" osn_ipc_contents "${osn_ipc_contents}")
+    file(WRITE "${osn_ipc_patch_file}" "${osn_ipc_contents}")
+  endforeach()
+  file(READ "${OSN_IPC_LINUX_SOURCE}/include/ipc-value.hpp" osn_ipc_value_hpp)
+  string(REPLACE "type type;" "enum type type;" osn_ipc_value_hpp "${osn_ipc_value_hpp}")
+  file(WRITE "${OSN_IPC_LINUX_SOURCE}/include/ipc-value.hpp" "${osn_ipc_value_hpp}")
+  file(READ "${OSN_IPC_LINUX_SOURCE}/source/ipc-value.cpp" osn_ipc_value_cpp)
+  string(REPLACE "#include <iostream>" "#include <iostream>\n#include <cstring>" osn_ipc_value_cpp "${osn_ipc_value_cpp}")
+  file(WRITE "${OSN_IPC_LINUX_SOURCE}/source/ipc-value.cpp" "${osn_ipc_value_cpp}")
+  foreach(osn_ipc_sem_file IN ITEMS
+      "${OSN_IPC_LINUX_SOURCE}/source/apple/ipc-client-osx.cpp"
+      "${OSN_IPC_LINUX_SOURCE}/source/apple/ipc-client-osx.hpp"
+      "${OSN_IPC_LINUX_SOURCE}/source/apple/ipc-server-instance-osx.cpp"
+      "${OSN_IPC_LINUX_SOURCE}/source/apple/ipc-server-instance-osx.hpp"
+      "${OSN_IPC_LINUX_SOURCE}/source/apple/ipc-socket-osx.cpp")
+    file(READ "${osn_ipc_sem_file}" osn_ipc_sem_contents)
+    string(REPLACE "\"semaphore-client-writer\"" "\"/osn-semaphore-client-writer\"" osn_ipc_sem_contents "${osn_ipc_sem_contents}")
+    string(REPLACE "\"semaphore-server-reader\"" "\"/osn-semaphore-server-reader\"" osn_ipc_sem_contents "${osn_ipc_sem_contents}")
+    string(REPLACE "\"semaphore-server-writer\"" "\"/osn-semaphore-server-writer\"" osn_ipc_sem_contents "${osn_ipc_sem_contents}")
+    string(REPLACE "std::string path = \"/tmp/\" + sem_name;" "std::string path = \"/\" + sem_name;" osn_ipc_sem_contents "${osn_ipc_sem_contents}")
+    string(REPLACE "std::string writer_sem_name = \"/osn-semaphore-client-writer\";" "std::string writer_sem_name;" osn_ipc_sem_contents "${osn_ipc_sem_contents}")
+    string(REPLACE "std::string reader_sem_name = \"/osn-semaphore-server-reader\";" "std::string reader_sem_name;" osn_ipc_sem_contents "${osn_ipc_sem_contents}")
+    string(REPLACE "std::string writer_sem_name = \"/osn-semaphore-server-writer\";" "std::string writer_sem_name;" osn_ipc_sem_contents "${osn_ipc_sem_contents}")
+    string(REPLACE "ipc::client_osx::client_osx(std::string socketPath)\n{\n\tm_socket = os::apple::socket_osx::create(os::open_only, socketPath);" "ipc::client_osx::client_osx(std::string socketPath)\n{\n\tm_socket = os::apple::socket_osx::create(os::open_only, socketPath);\n\twriter_sem_name = \"/osn-sem-client-\" + std::to_string(std::hash<std::string>{}(socketPath));" osn_ipc_sem_contents "${osn_ipc_sem_contents}")
+    string(REPLACE "\tm_socket = std::dynamic_pointer_cast<os::apple::socket_osx>(conn);\n\tm_clientId = 0;" "\tm_socket = std::dynamic_pointer_cast<os::apple::socket_osx>(conn);\n\tm_clientId = 0;\n\tconst std::string semaphore_suffix = std::to_string((uint64_t)getpid()) + \"-\" + std::to_string((uint64_t)(uintptr_t)this);\n\treader_sem_name = \"/osn-sem-server-reader-\" + semaphore_suffix;\n\twriter_sem_name = \"/osn-sem-server-writer-\" + semaphore_suffix;" osn_ipc_sem_contents "${osn_ipc_sem_contents}")
+    string(REPLACE "std::string sem_name = \"sem-cb\" + std::to_string(uniqueId);" "std::string sem_name = \"sem-cb\" + std::to_string(uniqueId) + \"-\" + std::to_string(getpid()) + \"-\" + std::to_string(std::chrono::high_resolution_clock::now().time_since_epoch().count());" osn_ipc_sem_contents "${osn_ipc_sem_contents}")
+    string(REPLACE "\tfd_read_nb = -1;\n\tconnected = true;" "\tfd_read_nb = -1;\n\tconst int probe_fd = open(name_req.c_str(), O_WRONLY | O_NONBLOCK);\n\tif (probe_fd < 0)\n\t\tthrow std::runtime_error(\"IPC server is not accepting requests\");\n\tclose(probe_fd);\n\tconnected = true;" osn_ipc_sem_contents "${osn_ipc_sem_contents}")
+    file(WRITE "${osn_ipc_sem_file}" "${osn_ipc_sem_contents}")
+  endforeach()
+  # FIFO reads can be short even when a complete frame is available. Replace
+  # the macOS socket backend's single-read logic with exact framing reads for
+  # Linux; otherwise reply headers can be misaligned and crash deserialization.
+  configure_file("${CMAKE_SOURCE_DIR}/cmake/linux-ipc/ipc-socket-osx.cpp"
+                 "${OSN_IPC_LINUX_SOURCE}/source/apple/ipc-socket-osx.cpp" COPYONLY)
+  configure_file("${CMAKE_SOURCE_DIR}/cmake/linux-ipc/ipc-server-instance-osx.cpp"
+                 "${OSN_IPC_LINUX_SOURCE}/source/apple/ipc-server-instance-osx.cpp" COPYONLY)
+  file(READ "${OSN_IPC_LINUX_SOURCE}/CMakeLists.txt" osn_ipc_cmake)
+  string(REPLACE "ELSEIF(APPLE)" "ELSEIF(APPLE OR UNIX)" osn_ipc_cmake "${osn_ipc_cmake}")
+  file(WRITE "${OSN_IPC_LINUX_SOURCE}/CMakeLists.txt" "${osn_ipc_cmake}")
+  add_subdirectory("${OSN_IPC_LINUX_SOURCE}" "${CMAKE_BINARY_DIR}/lib-streamlabs-ipc-build")
+  target_compile_definitions(lib-streamlabs-ipc PUBLIC OS_IPC_POSIX)
+  set_target_properties(lib-streamlabs-ipc PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_compile_options(lib-streamlabs-ipc PRIVATE "SHELL:-include atomic" "SHELL:-include fcntl.h" "SHELL:-include cstdint" "SHELL:-include cstring" "SHELL:-include stdexcept")
+  find_package(Threads REQUIRED)
+  target_link_libraries(lib-streamlabs-ipc PUBLIC Threads::Threads)
+  set(OSN_IPC_INCLUDE_DIR "${OSN_IPC_LINUX_SOURCE}/include")
+else()
+  add_subdirectory(lib-streamlabs-ipc)
+  set(OSN_IPC_INCLUDE_DIR "${CMAKE_SOURCE_DIR}/lib-streamlabs-ipc/include")
+endif()
 
 if(WIN32)
   # lib-streamlabs-ipc is a shared static archive for both binaries. Clone its

@@ -66,6 +66,23 @@ static void FixChromeD3DIssue(HWND chromeWindow)
 }
 #endif
 
+
+static uint64_t readNativeWindowHandle(const Napi::Buffer<uint8_t> &buffer)
+{
+#if defined(__linux__) || defined(__FreeBSD__)
+	// Electron exposes an X11 Window as a native-endian 32-bit XID on Linux.
+	uint32_t window = 0;
+	if (buffer.Length() >= sizeof(window))
+		memcpy(&window, buffer.Data(), sizeof(window));
+	return window;
+#else
+	void *window = nullptr;
+	if (buffer.Length() >= sizeof(window))
+		memcpy(&window, buffer.Data(), sizeof(window));
+	return (uint64_t)(uintptr_t)window;
+#endif
+}
+
 Napi::Value display::OBS_content_setDayTheme(const Napi::CallbackInfo &info)
 {
 	bool dayTheme = info[0].ToBoolean().Value();
@@ -80,11 +97,11 @@ Napi::Value display::OBS_content_setDayTheme(const Napi::CallbackInfo &info)
 
 Napi::Value display::OBS_content_createDisplay(const Napi::CallbackInfo &info)
 {
-	Napi::Buffer<void *> bufferData = info[0].As<Napi::Buffer<void *>>();
-	uint64_t *windowHandle = static_cast<uint64_t *>(*reinterpret_cast<void **>(bufferData.Data()));
+	Napi::Buffer<uint8_t> bufferData = info[0].As<Napi::Buffer<uint8_t>>();
+	uint64_t windowHandle = readNativeWindowHandle(bufferData);
 
 #ifdef WIN32
-	FixChromeD3DIssue((HWND)windowHandle);
+	FixChromeD3DIssue((HWND)(uintptr_t)windowHandle);
 #endif
 
 	std::string key = info[1].ToString().Utf8Value();
@@ -104,7 +121,7 @@ Napi::Value display::OBS_content_createDisplay(const Napi::CallbackInfo &info)
 		return info.Env().Undefined();
 
 	conn->call("Display", "OBS_content_createDisplay",
-		   {ipc::value((uint64_t)windowHandle), ipc::value(key), ipc::value(mode), ipc::value(renderAtBottom), ipc::value(canvasId)});
+		   {ipc::value(windowHandle), ipc::value(key), ipc::value(mode), ipc::value(renderAtBottom), ipc::value(canvasId)});
 
 	return info.Env().Undefined();
 }
@@ -165,11 +182,11 @@ Napi::Value display::OBS_content_getDisplayPreviewSize(const Napi::CallbackInfo 
 
 Napi::Value display::OBS_content_createSourcePreviewDisplay(const Napi::CallbackInfo &info)
 {
-	Napi::Buffer<void *> bufferData = info[0].As<Napi::Buffer<void *>>();
-	uint64_t *windowHandle = static_cast<uint64_t *>(*reinterpret_cast<void **>(bufferData.Data()));
+	Napi::Buffer<uint8_t> bufferData = info[0].As<Napi::Buffer<uint8_t>>();
+	uint64_t windowHandle = readNativeWindowHandle(bufferData);
 
 #ifdef WIN32
-	FixChromeD3DIssue((HWND)windowHandle);
+	FixChromeD3DIssue((HWND)(uintptr_t)windowHandle);
 #endif
 
 	std::string sourceName = info[1].ToString().Utf8Value();
@@ -188,7 +205,7 @@ Napi::Value display::OBS_content_createSourcePreviewDisplay(const Napi::Callback
 		return info.Env().Undefined();
 
 	conn->call("Display", "OBS_content_createSourcePreviewDisplay",
-		   {ipc::value((uint64_t)windowHandle), ipc::value(sourceName), ipc::value(key), ipc::value(renderAtBottom), ipc::value(canvasId)});
+		   {ipc::value(windowHandle), ipc::value(sourceName), ipc::value(key), ipc::value(renderAtBottom), ipc::value(canvasId)});
 
 	return info.Env().Undefined();
 }

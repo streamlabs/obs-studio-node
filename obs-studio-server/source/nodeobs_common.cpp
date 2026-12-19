@@ -531,7 +531,7 @@ void OBS_content::OBS_content_resizeDisplay(void *data, const int64_t id, const 
 	display->m_gsInitData.cx = args[1].value_union.ui32;
 	display->m_gsInitData.cy = args[2].value_union.ui32;
 
-#ifdef WIN32
+#if defined(WIN32) || defined(__linux__) || defined(__FreeBSD__)
 	display->SetSize(display->m_gsInitData.cx, display->m_gsInitData.cy);
 #else
 	// Resize Display

@@ -34,7 +34,7 @@
 
 #include "osn-multitrack-video.hpp"
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__) || defined(__FreeBSD__)
 #include <sys/types.h>
 #include <sys/stat.h>
 #endif
@@ -394,8 +394,10 @@ static inline const char *GetRenderModule(config_t *config)
 
 #ifdef _WIN32
 	DL_OPENGL = "libobs-opengl.dll";
-#else
+#elif defined(__APPLE__)
 	DL_OPENGL = "libobs-opengl.dylib";
+#else
+	DL_OPENGL = "libobs-opengl";
 #endif
 
 	if (renderer != NULL) {
@@ -600,8 +602,10 @@ obs_video_info OBS_service::prepareOBSVideoInfo(bool reload, bool defaultConf)
 	obs_video_info ovi = {0};
 #ifdef _WIN32
 	ovi.graphics_module = "libobs-d3d11.dll";
-#else
+#elif defined(__APPLE__)
 	ovi.graphics_module = "libobs-opengl.dylib";
+#else
+	ovi.graphics_module = "libobs-opengl";
 #endif
 
 	if (reload)
@@ -2246,6 +2250,9 @@ std::string OBS_service::GetDefaultVideoSavePath(void)
 
 	os_wcs_to_utf8(path_utf16, wcslen(path_utf16), path_utf8, MAX_PATH);
 	return std::string(path_utf8);
+#elif defined(__linux__) || defined(__FreeBSD__)
+	const char *home = getenv("HOME");
+	return home ? std::string(home) + "/Videos" : std::string("/tmp");
 #else
 	return g_util_osx->getDefaultVideoSavePath();
 #endif

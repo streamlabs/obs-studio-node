@@ -27,6 +27,7 @@
 #include <windows.h>
 #else
 #include <semaphore.h>
+#include <fcntl.h>
 #endif
 
 #ifndef __FUNCTION_NAME__

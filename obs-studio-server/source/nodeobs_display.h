@@ -40,7 +40,7 @@ EXTERN_C IMAGE_DOS_HEADER __ImageBase;
 #elif defined(__APPLE__)
 
 #elif defined(__linux__) || defined(__FreeBSD__)
-
+struct _XDisplay;
 #endif
 
 extern ipc::server *g_srv;
@@ -184,6 +184,9 @@ private:
 	static LRESULT CALLBACK DisplayWndProc(_In_ HWND hwnd, _In_ UINT uMsg, _In_ WPARAM wParam, _In_ LPARAM lParam);
 #elif defined(__APPLE__)
 #elif defined(__linux__) || defined(__FreeBSD__)
+	struct _XDisplay *m_xDisplay = nullptr;
+	unsigned long m_ourWindow = 0;
+	unsigned long m_parentWindow = 0;
 #endif
 };
 } // namespace OBS

@@ -30,7 +30,7 @@
 #undef strtoll
 #include "nlohmann/json.hpp"
 
-#ifndef _DEBUG
+#if !defined(_DEBUG) && defined(OSN_ENABLE_CRASHREPORT)
 #define ENABLE_CRASHREPORT
 #endif
 
