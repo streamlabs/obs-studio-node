@@ -68,6 +68,8 @@ public:
 	bool simple;
 
 	bool isTwitchVODSupported();
+	bool IsWhipOutput() const;
+	bool AttachWhipAudioEncoder(const char *name, size_t mixerIndex, int64_t bitrate);
 	bool ApplyOutputSettings(obs_output_t *output, std::string &errorMessage);
 	void getDelayLegacySettings();
 	void getReconnectLegacySettings();

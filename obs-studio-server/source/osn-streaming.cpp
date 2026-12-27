@@ -39,6 +39,31 @@ void osn::Streaming::DeleteOutput()
 	Output::DeleteOutput();
 }
 
+bool osn::Streaming::IsWhipOutput() const
+{
+	return strcmp(obs_output_get_id(GetOutput()), "whip_output") == 0;
+}
+
+bool osn::Streaming::AttachWhipAudioEncoder(const char *name, size_t mixerIndex, int64_t bitrate)
+{
+	const char *codec = obs_get_encoder_codec(SIMPLE_AUDIO_ENCODER_OPUS);
+	if (!codec || strcmp(codec, "opus") != 0)
+		return false;
+
+	// Let the WHIP output own this encoder. Simple recording and replay can
+	// borrow the configured encoder, and Advanced caches its AAC encoder across starts.
+	OBSDataAutoRelease settings = obs_data_create();
+	obs_data_set_int(settings, "bitrate", bitrate);
+	OBSEncoderAutoRelease opus = obs_audio_encoder_create(SIMPLE_AUDIO_ENCODER_OPUS, name, settings, mixerIndex, nullptr);
+	if (!opus)
+		return false;
+
+	obs_encoder_set_audio(opus, obs_get_audio());
+	obs_encoder_set_video_mix(opus, obs_video_mix_get(GetCanvas(), OBS_STREAMING_VIDEO_RENDERING));
+	obs_output_set_audio_encoder(GetOutput(), opus, 0);
+	return obs_output_get_audio_encoder(GetOutput(), 0) == opus.Get();
+}
+
 bool osn::Streaming::ApplyOutputSettings(obs_output_t *output, std::string &errorMessage)
 {
 	if (!output) {

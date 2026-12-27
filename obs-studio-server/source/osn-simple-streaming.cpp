@@ -293,12 +293,21 @@ void osn::SimpleStreaming::updateEncoders()
 	obs_data_release(audioEncSettings);
 }
 
-void osn::SimpleStreaming::start()
+bool osn::SimpleStreaming::start(std::string &errorMessage)
 {
 	updateEncoders();
-	obs_encoder_set_audio(audioEncoder, obs_get_audio());
-	obs_output_set_audio_encoder(GetOutput(), audioEncoder, 0);
-	obs_encoder_set_video_mix(audioEncoder, obs_video_mix_get(GetCanvas(), OBS_STREAMING_VIDEO_RENDERING));
+	if (IsWhipOutput()) {
+		OBSDataAutoRelease settings = obs_encoder_get_settings(audioEncoder);
+		const auto bitrate = obs_data_get_int(settings, "bitrate");
+		if (!AttachWhipAudioEncoder(obs_encoder_get_name(audioEncoder), obs_encoder_get_mixer_index(audioEncoder), bitrate)) {
+			errorMessage = "Failed to set up the WHIP Opus audio encoder.";
+			return false;
+		}
+	} else {
+		obs_encoder_set_audio(audioEncoder, obs_get_audio());
+		obs_output_set_audio_encoder(GetOutput(), audioEncoder, 0);
+		obs_encoder_set_video_mix(audioEncoder, obs_video_mix_get(GetCanvas(), OBS_STREAMING_VIDEO_RENDERING));
+	}
 
 	obs_output_set_video_encoder(GetOutput(), videoEncoder);
 
@@ -310,15 +319,13 @@ void osn::SimpleStreaming::start()
 
 	obs_output_set_service(GetOutput(), service);
 
-	std::string outputSettingsError;
-	if (!ApplyOutputSettings(GetOutput(), outputSettingsError)) {
-		blog(LOG_ERROR, "Failed to apply streaming output settings: %s", outputSettingsError.c_str());
-		return;
-	}
+	if (!ApplyOutputSettings(GetOutput(), errorMessage))
+		return false;
 
 	blog(LOG_INFO, "Start Streaming using %s encoder.", obs_encoder_get_id(videoEncoder));
 
 	StartOutput();
+	return true;
 }
 
 void osn::SimpleStreaming::checkOutput()
@@ -383,7 +390,10 @@ void osn::ISimpleStreaming::Start(void *data, const int64_t id, const std::vecto
 		PRETTY_ERROR_RETURN(ErrorCode::InvalidReference, "Invalid network.");
 	}
 
-	streaming->start();
+	std::string errorMessage;
+	if (!streaming->start(errorMessage)) {
+		PRETTY_ERROR_RETURN(ErrorCode::InvalidReference, errorMessage.c_str());
+	}
 
 	rval.push_back(ipc::value((uint64_t)ErrorCode::Ok));
 	AUTO_DEBUG;
