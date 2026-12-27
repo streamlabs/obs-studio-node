@@ -2,12 +2,13 @@
 
 #ifdef _WIN32
 
-#include <optional>
-
 namespace osn::cef {
 
-std::optional<int> DispatchSubprocessIfNeeded(int argc, char *argv[]);
+void RestoreElevatedCaptureTokenAccess();
+void SetBootstrapSandboxInfo(void *sandbox_info);
 
 } // namespace osn::cef
+
+extern "C" __declspec(dllexport) void *__cdecl OsnGetBrowserSandboxInfo();
 
 #endif

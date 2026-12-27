@@ -378,15 +378,38 @@ describe(testName, () => {
         expect(input.id).to.equal(inputType, GetErrorMessage(ETestErrorMsg.InputId, inputType));
         expect(input.name).to.equal('input', GetErrorMessage(ETestErrorMsg.InputName, inputType));
 
-        // Setting monitoring type value
-        input.monitoringType = osn.EMonitoringType.MonitoringAndOutput;
-
-        // Getting monitoring type value
-        returnedMonitoringType = input.monitoringType;
-
-        // Checking if monitoring type value was returned correctly
-        expect(returnedMonitoringType).to.equal(osn.EMonitoringType.MonitoringAndOutput, GetErrorMessage(ETestErrorMsg.MonitoringType, inputType));
+        for (const mode of [osn.EMonitoringType.MonitoringOnly, osn.EMonitoringType.MonitoringAndOutput, osn.EMonitoringType.None]) {
+            input.monitoringType = mode;
+            returnedMonitoringType = input.monitoringType;
+            expect(returnedMonitoringType).to.equal(mode, GetErrorMessage(ETestErrorMsg.MonitoringType, inputType));
+        }
         input.release();
+    });
+
+    it('Toggles audio monitoring without changing program routing', () => {
+        const input = osn.InputFactory.create(EOBSInputTypes.FFMPEGSource, 'monitoring');
+        try {
+            input.muted = false;
+            input.audioMixers = 1;
+            input.monitoringType = osn.EMonitoringType.None;
+            expect(input.setMonitoringEnabled(true)).to.equal(osn.EMonitoringType.MonitoringAndOutput);
+            expect(input.setMonitoringEnabled(false)).to.equal(osn.EMonitoringType.None);
+
+            input.monitoringType = osn.EMonitoringType.MonitoringOnlyDisabled;
+            const disabledOnly = input.monitoringType;
+            expect(disabledOnly).to.be.oneOf([osn.EMonitoringType.MonitoringOnlyDisabled, osn.EMonitoringType.MonitoringOnly]);
+            expect(input.setMonitoringEnabled(true)).to.equal(osn.EMonitoringType.MonitoringOnly);
+            for (const enabled of [false, false, true, true]) {
+                const expected = enabled ? osn.EMonitoringType.MonitoringOnly : disabledOnly;
+                expect(input.setMonitoringEnabled(enabled)).to.equal(expected);
+                expect(input.monitoringType).to.equal(expected);
+                expect(input.muted).to.equal(false);
+                expect(input.audioMixers).to.equal(1);
+            }
+            expect(() => input.setMonitoringEnabled(1 as any)).to.throw(TypeError);
+        } finally {
+            input.release();
+        }
     });
 
     it('Add video filter to video sources', function() {

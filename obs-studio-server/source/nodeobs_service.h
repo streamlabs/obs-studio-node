@@ -176,7 +176,6 @@ public:
 	static void setRecordingEncoder(obs_encoder_t *encoder);
 	static obs_encoder_t *getAudioStreamingEncoder(StreamServiceId serviceId);
 	static void setAudioStreamingEncoder(obs_encoder_t *encoder, StreamServiceId serviceId);
-	static obs_encoder_t *getAudioSimpleRecordingEncoder(void);
 	static void setAudioSimpleRecordingEncoder(obs_encoder_t *encoder);
 	static void setupRecordingAudioEncoder(void);
 	static void clearRecordingAudioEncoder(void);
@@ -185,7 +184,7 @@ public:
 	// Outputs
 	static std::string createStreamingOutputName(StreamServiceId serviceId);
 	static bool createStreamingOutput(StreamServiceId serviceId);
-	static bool createRecordingOutput(void);
+	static bool createRecordingOutput(const char *outputId = "ffmpeg_muxer");
 	static void createReplayBufferOutput(void);
 	static obs_output_t *getStreamingOutput(StreamServiceId serviceId);
 	static void setStreamingOutput(obs_output_t *output, StreamServiceId serviceId);
@@ -212,7 +211,7 @@ public:
 	static void updateRecordingAudioTracks(void);
 
 	// Update outputs
-	static void updateFfmpegOutput(bool isSimpleMode, obs_output_t *output);
+	static const char *updateFfmpegOutput(bool isSimpleMode, obs_output_t *output);
 	static void UpdateFFmpegCustomOutput(void);
 	static void updateReplayBufferOutput(bool isSimpleMode, bool useStreamEncoder);
 	static void stopConnectingOutputs();

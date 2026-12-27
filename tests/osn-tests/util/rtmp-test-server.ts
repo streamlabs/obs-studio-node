@@ -71,6 +71,21 @@ export class RtmpTestSession {
 
     snapshot(): IRtmpMediaPacket[] { return this.media.slice(); }
 
+    audioFrames(): IRtmpMediaPacket[] {
+        return this.media.filter(packet => packet.kind === 'audio' && packet.packetType === 1);
+    }
+
+    private videoFrames(): IRtmpMediaPacket[] {
+        return this.media.filter(packet => packet.kind === 'video' && (packet.packetType === 1 || packet.packetType === 3));
+    }
+
+    mediaSummary(): string {
+        const describe = (frames: IRtmpMediaPacket[]) => frames.length
+            ? `${frames.length} (${frames[0].timestamp}..${frames[frames.length - 1].timestamp} ms)`
+            : '0';
+        return `${this.streamKey} audio packets=${describe(this.audioFrames())}, video packets=${describe(this.videoFrames())}`;
+    }
+
     audioTrackIds(): number[] {
         return Array.from(new Set(this.media.filter(packet => packet.kind === 'audio').map(packet => packet.trackId))).sort();
     }
@@ -78,8 +93,8 @@ export class RtmpTestSession {
     /** Wait for encoded frames (sequence headers alone do not satisfy the condition). */
     waitForMedia(counts: { audioPackets?: number, videoPackets?: number }, timeoutMs = 10000): Promise<IRtmpMediaPacket[]> {
         return waitFor(this.events, () => {
-            const audio = this.media.filter(packet => packet.kind === 'audio' && packet.packetType === 1).length;
-            const video = this.media.filter(packet => packet.kind === 'video' && (packet.packetType === 1 || packet.packetType === 3)).length;
+            const audio = this.audioFrames().length;
+            const video = this.videoFrames().length;
             if (audio >= (counts.audioPackets || 0) && video >= (counts.videoPackets || 0)) return this.snapshot();
             if (this.ended) throw new Error(`RTMP attempt ${this.attempt} closed before receiving media (${audio} audio, ${video} video)`);
         }, () => this.failure, `RTMP media for ${this.streamKey}, attempt ${this.attempt}`, timeoutMs);

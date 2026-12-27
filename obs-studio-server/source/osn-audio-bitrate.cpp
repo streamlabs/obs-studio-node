@@ -343,6 +343,23 @@ int FindClosestAvailableSimpleOpusBitrate(int bitrate)
 	return FindClosestAvailableSimpleBitrate(bitrate, GetSimpleOpusEncoderBitrateMap());
 }
 
+int GetSimpleRecordingAudioBitrate(const char *encoderId)
+{
+	constexpr int stereoBitrate = 192;
+	const audio_t *audio = obs_get_audio();
+	const int channels = audio ? static_cast<int>(audio_output_get_channels(audio)) : 0;
+	const int target = channels > 0 ? channels * stereoBitrate / 2 : stereoBitrate;
+
+	std::vector<int> bitrates;
+	HandleEncoderProperties(encoderId, bitrates);
+	if (bitrates.empty())
+		return stereoBitrate;
+
+	std::sort(bitrates.begin(), bitrates.end());
+	const auto rate = std::lower_bound(bitrates.begin(), bitrates.end(), target);
+	return rate == bitrates.end() ? bitrates.back() : *rate;
+}
+
 const std::vector<int> &GetAudioEncoderBitrates(const char *id)
 {
 	std::string encoder = id;

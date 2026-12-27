@@ -149,45 +149,18 @@ TEST_CASE("Rejected CEF invocations render every argument safely", "[cef-sandbox
 	CHECK(osn::cef::RenderInvocationArguments(0, nullptr) == "<missing argv>");
 }
 
-TEST_CASE("Pre-main initialization recognizes CEF process switches", "[cef-sandbox]")
+TEST_CASE("Browser child DLL path is fixed relative to obs64.exe", "[cef-sandbox]")
 {
-	const wchar_t *normal[] = {L"obs64.exe", L"socket-name", L"1.2.3"};
-
-	CHECK_FALSE(osn::cef::ContainsCefProcessSwitch(3, normal));
-	for (const wchar_t *cef_switch :
-	     {L"--type=renderer", L"-type=renderer", L"/TYPE=renderer", L"--type", L"-type", L"/TYPE", L"--no-sandbox=1", L"-no-sandbox", L"/NO-SANDBOX=0"}) {
-		CAPTURE(cef_switch);
-		const wchar_t *arguments[] = {L"obs64.exe", cef_switch};
-		CHECK(osn::cef::ContainsCefProcessSwitch(2, arguments));
-	}
-	for (const wchar_t whitespace : chromium_wide_whitespace) {
-		CAPTURE(static_cast<unsigned int>(whitespace));
-		std::wstring opt_out(1, whitespace);
-		opt_out += L"/NO-SANDBOX=0";
-		opt_out.push_back(whitespace);
-		const wchar_t *arguments[] = {L"obs64.exe", opt_out.c_str()};
-		CHECK(osn::cef::ContainsCefProcessSwitch(2, arguments));
-	}
-	const wchar_t *padded_type[] = {L"obs64.exe", L"\u3000--type=renderer\u00a0"};
-	CHECK(osn::cef::ContainsCefProcessSwitch(2, padded_type));
-	const wchar_t *near_match[] = {L"obs64.exe", L"/no-sandboxed"};
-	CHECK_FALSE(osn::cef::ContainsCefProcessSwitch(2, near_match));
-	const wchar_t *after_terminator[] = {L"obs64.exe", L"\u3000--\u00a0", L"/TYPE=renderer", L"/no-sandbox"};
-	CHECK_FALSE(osn::cef::ContainsCefProcessSwitch(4, after_terminator));
-}
-
-TEST_CASE("Browser plugin path is fixed relative to obs64.exe", "[cef-sandbox]")
-{
-	const auto path = osn::cef::BrowserPluginPath(R"(C:\Program Files\Streamlabs\obs64.exe)");
-	CHECK(path == R"(C:\Program Files\Streamlabs\obs-plugins\64bit\obs-browser.dll)");
+	const auto path = osn::cef::BrowserChildPath(R"(C:\Program Files\Streamlabs\obs64.exe)");
+	CHECK(path == R"(C:\Program Files\Streamlabs\core\obs-browser\obs-browser-child.dll)");
 }
 
 TEST_CASE("Install-owned path validation is component-aware", "[cef-sandbox]")
 {
 	const std::filesystem::path root = R"(C:\Program Files\Streamlabs)";
 
-	CHECK(osn::cef::IsInstallOwnedPath(root, root / "obs-plugins" / "64bit"));
-	CHECK(osn::cef::IsInstallOwnedPath(root, root / "obs-plugins" / "64bit" / "obs-browser.dll"));
+	CHECK(osn::cef::IsInstallOwnedPath(root, root / "core" / "obs-browser"));
+	CHECK(osn::cef::IsInstallOwnedPath(root, root / "core" / "obs-browser" / "obs-browser.dll"));
 	CHECK_FALSE(osn::cef::IsInstallOwnedPath(root, root));
 	CHECK_FALSE(osn::cef::IsInstallOwnedPath(root, R"(C:\Program Files\Streamlabs-evil\obs-browser.dll)"));
 	CHECK_FALSE(osn::cef::IsInstallOwnedPath(root, R"(C:\Program Files\Streamlabs\obs-plugins\..\..\outside\obs-browser.dll)"));
