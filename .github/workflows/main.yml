@@ -277,7 +277,7 @@ jobs:
       OS_TAG: "win64"
     steps:
       - name: 'Checkout'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: 'recursive'
       - name: Get the version
@@ -292,13 +292,17 @@ jobs:
         shell: pwsh
         env:
           RELEASE_REF_PROTECTED: ${{ github.ref_protected }}
+          SIGNING_RUNNER_GROUP: ${{ vars.WINDOWS_SIGNING_RUNNER_GROUP }}
         run: |
           if ($env:RELEASE_REF_PROTECTED -ne 'true') {
             throw 'Windows release signing requires a protected release tag'
           }
+          if ([string]::IsNullOrWhiteSpace($env:SIGNING_RUNNER_GROUP)) {
+            throw 'Configure the restricted WINDOWS_SIGNING_RUNNER_GROUP before enabling release signing'
+          }
           "enabled=true" >> $env:GITHUB_OUTPUT
       - name: Install Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.x'
       - name: Install dependencies
@@ -321,7 +325,7 @@ jobs:
           PACKAGE_PATH: "${{env.SLFullDistributePath}}/${{env.InstallPath}}"
       - name: Upload compiled artifacts
         id: upload_release_package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: build-artifacts-windows
           if-no-files-found: error
@@ -339,7 +343,7 @@ jobs:
       OS_TAG: "win64"
     steps:
       - name: 'Checkout'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: 'recursive'
       # Empty artifact-ids downloads every artifact. Make a missing output fail instead.
@@ -356,7 +360,7 @@ jobs:
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
         shell: pwsh
       - name: Install Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.x'
       - name: Install dependencies
@@ -411,7 +415,9 @@ jobs:
   sign-windows-release:
     needs: [build-win64, run-tests-win64]
     if: needs.build-win64.outputs.sign_release == 'true'
-    runs-on: signing
+    runs-on:
+      group: ${{ vars.WINDOWS_SIGNING_RUNNER_GROUP }}
+      labels: signing
     outputs:
       signed_binaries_id: ${{ steps.upload_signed_binaries.outputs.artifact-id }}
     environment: windows-release-signing
@@ -471,7 +477,7 @@ jobs:
     env:
       OS_TAG: "win64"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: needs.build-win64.outputs.sign_release == 'true'
         with:
           persist-credentials: false
@@ -513,7 +519,7 @@ jobs:
           TARGET_ARTIFACT: ${{env.PACKAGE_NAME}}-${{ steps.get_version.outputs.VERSION }}-release-${{env.OS_TAG}}
       - name: Configure AWS credentials
         if: startsWith(github.ref, 'refs/tags/')
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           aws-access-key-id: ${{secrets.AWS_RELEASE_ACCESS_KEY_ID}}
           aws-secret-access-key: ${{secrets.AWS_RELEASE_SECRET_ACCESS_KEY}}
@@ -542,7 +548,7 @@ jobs:
       OS_TAG: "win64"
     steps:
       - name: 'Checkout'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 2
           repository: streamlabs/symsrv-scripts
@@ -550,7 +556,7 @@ jobs:
           ref: v1.3.0
           path: symsrv-scripts
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: build-artifacts-windows
           path: .
