@@ -280,11 +280,10 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: 'recursive'
-      - name: Get the version
+      - name: Get the package version
+        if: github.ref_type == 'tag'
         id: get_version
-        run: |
-          $version = $env:GITHUB_REF -replace 'refs/tags/', ''
-          "VERSION=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        run: '"VERSION=$env:GITHUB_REF_NAME" >> $env:GITHUB_OUTPUT'
         shell: pwsh
       - name: Select Windows release mode
         if: github.event_name == 'push' && github.ref_type == 'tag' && vars.WINDOWS_RELEASE_SIGNING == 'true'
@@ -315,13 +314,14 @@ jobs:
         run: ./ci/configure-osn.cmd
         env:
           ReleaseName: release
-          tagartifact: ${{ steps.get_version.outputs.VERSION }}
+          tagartifact: ''
       - name: Build obs-studio-node
         run: cmake --build ${{env.SLBUILDDIRECTORY}} --target install --config RelWithDebInfo
       - name: Put version into package.json
         if: startsWith(github.ref, 'refs/tags/')
-        run: node ci/bump-version.js "${{ steps.get_version.outputs.VERSION }}" "${{env.PACKAGE_PATH}}"
+        run: node ci/bump-version.js "$env:PACKAGE_VERSION" "$env:PACKAGE_PATH"
         env:
+          PACKAGE_VERSION: ${{ steps.get_version.outputs.VERSION }}
           PACKAGE_PATH: "${{env.SLFullDistributePath}}/${{env.InstallPath}}"
       - name: Upload compiled artifacts
         id: upload_release_package
