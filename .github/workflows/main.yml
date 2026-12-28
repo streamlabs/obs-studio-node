@@ -26,6 +26,8 @@ env:
   SLDistributeDirectory: distribute
   SLFullDistributePath: "streamlabs-build.app/distribute" # The .app extension is required to run macOS tests correctly.
   LibOBSVersion: 32.1.1sl35
+  # Update alongside the libobs version when consuming a signed Windows archive.
+  SignedLibOBSWindowsSHA256: ""
   PACKAGE_NAME: osn
 
 jobs:
@@ -268,21 +270,38 @@ jobs:
   build-win64:
     name: 'Build Windows 64-bit'
     runs-on: windows-2022
+    outputs:
+      sign_release: ${{ steps.release_mode.outputs.enabled }}
+      package_id: ${{ steps.upload_release_package.outputs.artifact-id }}
     env:
       OS_TAG: "win64"
     steps:
       - name: 'Checkout'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: 'recursive'
-      - name: Get the version
+      - name: Get the package version
+        if: github.ref_type == 'tag'
         id: get_version
-        run: |
-          $version = $env:GITHUB_REF -replace 'refs/tags/', ''
-          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        run: '"VERSION=$env:GITHUB_REF_NAME" >> $env:GITHUB_OUTPUT'
         shell: pwsh
+      - name: Select Windows release mode
+        if: github.event_name == 'push' && github.ref_type == 'tag' && vars.WINDOWS_RELEASE_SIGNING == 'true'
+        id: release_mode
+        shell: pwsh
+        env:
+          RELEASE_REF_PROTECTED: ${{ github.ref_protected }}
+          SIGNING_RUNNER_GROUP: ${{ vars.WINDOWS_SIGNING_RUNNER_GROUP }}
+        run: |
+          if ($env:RELEASE_REF_PROTECTED -ne 'true') {
+            throw 'Windows release signing requires a protected release tag'
+          }
+          if ([string]::IsNullOrWhiteSpace($env:SIGNING_RUNNER_GROUP)) {
+            throw 'Configure the restricted WINDOWS_SIGNING_RUNNER_GROUP before enabling release signing'
+          }
+          "enabled=true" >> $env:GITHUB_OUTPUT
       - name: Install Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.x'
       - name: Install dependencies
@@ -295,18 +314,21 @@ jobs:
         run: ./ci/configure-osn.cmd
         env:
           ReleaseName: release
-          tagartifact: ${{ steps.get_version.outputs.VERSION }}
+          tagartifact: ''
       - name: Build obs-studio-node
         run: cmake --build ${{env.SLBUILDDIRECTORY}} --target install --config RelWithDebInfo
       - name: Put version into package.json
         if: startsWith(github.ref, 'refs/tags/')
-        run: node ci/bump-version.js "${{ steps.get_version.outputs.VERSION }}" "${{env.PACKAGE_PATH}}"
+        run: node ci/bump-version.js "$env:PACKAGE_VERSION" "$env:PACKAGE_PATH"
         env:
+          PACKAGE_VERSION: ${{ steps.get_version.outputs.VERSION }}
           PACKAGE_PATH: "${{env.SLFullDistributePath}}/${{env.InstallPath}}"
       - name: Upload compiled artifacts
-        uses: actions/upload-artifact@v4
+        id: upload_release_package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: build-artifacts-windows
+          if-no-files-found: error
           path: |
             ${{env.SLBUILDDIRECTORY}}/
             tests/osn-tests/osn/index.ts
@@ -315,17 +337,21 @@ jobs:
     name: 'Run Windows Tests'
     needs: build-win64
     runs-on: windows-2022
+    outputs:
+      signing_inputs_id: ${{ steps.upload_signing_inputs.outputs.artifact-id }}
     env:
       OS_TAG: "win64"
     steps:
       - name: 'Checkout'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: 'recursive'
+      # Empty artifact-ids downloads every artifact. Make a missing output fail instead.
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: build-artifacts-windows
+          artifact-ids: ${{ needs.build-win64.outputs.package_id || 'missing' }}
+          merge-multiple: true
           path: .
       - name: Get the version
         id: get_version
@@ -334,7 +360,7 @@ jobs:
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
         shell: pwsh
       - name: Install Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.x'
       - name: Install dependencies
@@ -359,6 +385,18 @@ jobs:
           # ffmpeg is not on the runner, but libobs ships one and CMake installs all of
           # bin/64bit next to the osn binaries, so point the audio probe at that copy
           FFMPEG_PATH: ${{github.workspace}}\${{env.SLFullDistributePath}}\${{env.InstallPath}}\ffmpeg.exe
+      - name: Stage Windows release binaries
+        if: needs.build-win64.outputs.sign_release == 'true'
+        shell: pwsh
+        run: ./ci/windows-release-binaries.ps1 -PackageDirectory "$env:SLFullDistributePath/$env:InstallPath" -SigningDirectory unsigned-windows-binaries
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload_signing_inputs
+        if: needs.build-win64.outputs.sign_release == 'true'
+        with:
+          name: unsigned-windows-binaries
+          path: unsigned-windows-binaries/
+          if-no-files-found: error
+          retention-days: 7
       # Run even after test failures so the PR still gets the flaky summary.
       - name: Publish flaky test check
         if: ${{ always() }}
@@ -374,19 +412,100 @@ jobs:
           FLAKY_TEST_SUMMARY: ${{ steps.run_tests.outputs.osn_flaky_summary }}
           TEST_STEP_CONCLUSION: ${{ steps.run_tests.conclusion }}
 
+  sign-windows-release:
+    needs: [build-win64, run-tests-win64]
+    if: needs.build-win64.outputs.sign_release == 'true'
+    runs-on:
+      group: ${{ vars.WINDOWS_SIGNING_RUNNER_GROUP }}
+      labels: signing
+    outputs:
+      signed_binaries_id: ${{ steps.upload_signed_binaries.outputs.artifact-id }}
+    environment: windows-release-signing
+    permissions: {}
+    timeout-minutes: 30
+    steps:
+      - name: Create signing directory
+        id: staging
+        shell: powershell
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+          New-Item -Path $directory -ItemType Directory -ErrorAction Stop | Out-Null
+          "directory=$directory" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.run-tests-win64.outputs.signing_inputs_id || 'missing' }}
+          merge-multiple: true
+          path: ${{ steps.staging.outputs.directory }}/binaries
+      - name: Sign release binaries
+        shell: powershell
+        working-directory: ${{ steps.staging.outputs.directory }}
+        run: |
+          $files = @(Get-ChildItem -LiteralPath binaries -File -Recurse | Sort-Object FullName)
+          if ($files.Count -eq 0) { throw 'No Windows release binaries to sign' }
+          if (@($files | Where-Object Extension -NotIn '.dll', '.exe', '.node').Count) {
+            throw 'Unexpected file in signing payload'
+          }
+          $fileList = Join-Path $PWD 'signing-files.txt'
+          [IO.File]::WriteAllLines($fileList, [string[]]$files.FullName)
+          logisign client --client logitech-cpg-sign-client --app streamlabs --filelist $fileList
+          if ($LASTEXITCODE -ne 0) { throw "logisign failed with exit code $LASTEXITCODE" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload_signed_binaries
+        with:
+          name: signed-windows-binaries
+          path: ${{ steps.staging.outputs.directory }}/binaries/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove signing files
+        if: always() && steps.staging.outputs.directory != ''
+        env:
+          SIGNING_DIRECTORY: ${{ steps.staging.outputs.directory }}
+        shell: powershell
+        run: |
+          $directory = (Resolve-Path -LiteralPath $env:SIGNING_DIRECTORY).ProviderPath
+          $temp = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).ProviderPath
+          if ((Split-Path -Parent $directory) -ne $temp) { throw 'Unexpected signing directory' }
+          Remove-Item -LiteralPath $directory -Recurse -Force
+
   package-and-deploy-win64:
     name: 'Package and Deploy Windows'
-    needs: run-tests-win64
-    if: ${{ needs.run-tests-win64.result == 'success' && startsWith(github.ref, 'refs/tags/') }}
+    needs: [build-win64, run-tests-win64, sign-windows-release]
+    if: >-
+      !cancelled() && needs.run-tests-win64.result == 'success' && github.ref_type == 'tag' &&
+      (needs.sign-windows-release.result == 'success' || needs.build-win64.outputs.sign_release != 'true')
     runs-on: windows-2022
     env:
       OS_TAG: "win64"
     steps:
-      - name: Download build artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: needs.build-win64.outputs.sign_release == 'true'
         with:
-          name: build-artifacts-windows
+          persist-credentials: false
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.build-win64.outputs.package_id || 'missing' }}
+          merge-multiple: true
           path: .
+      - name: Require one signed artifact
+        if: needs.build-win64.outputs.sign_release == 'true'
+        shell: pwsh
+        env:
+          SIGNED_ARTIFACT_ID: ${{ needs.sign-windows-release.outputs.signed_binaries_id }}
+        run: |
+          if ($env:SIGNED_ARTIFACT_ID -cnotmatch '\A[1-9][0-9]*\z') {
+            throw 'Expected a single signed artifact ID'
+          }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: needs.build-win64.outputs.sign_release == 'true'
+        with:
+          artifact-ids: ${{ needs.sign-windows-release.outputs.signed_binaries_id }}
+          merge-multiple: true
+          path: signed-windows-binaries
+      - name: Verify and overlay signed release binaries
+        if: needs.build-win64.outputs.sign_release == 'true'
+        shell: pwsh
+        run: ./ci/windows-release-binaries.ps1 -PackageDirectory "$env:SLFullDistributePath/$env:InstallPath" -SigningDirectory signed-windows-binaries -VerifyAndOverlay
       - name: Get the version
         id: get_version
         run: |
@@ -400,14 +519,23 @@ jobs:
           TARGET_ARTIFACT: ${{env.PACKAGE_NAME}}-${{ steps.get_version.outputs.VERSION }}-release-${{env.OS_TAG}}
       - name: Configure AWS credentials
         if: startsWith(github.ref, 'refs/tags/')
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           aws-access-key-id: ${{secrets.AWS_RELEASE_ACCESS_KEY_ID}}
           aws-secret-access-key: ${{secrets.AWS_RELEASE_SECRET_ACCESS_KEY}}
           aws-region: us-west-2
-      - name: Deploy
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Deploy legacy release
+        if: needs.build-win64.outputs.sign_release != 'true'
         run: aws s3 cp ${{env.TARGET_ARTIFACT}}.tar.gz s3://${{env.RELEASE_BUCKET}} --acl public-read
+        env:
+          TARGET_ARTIFACT: ${{env.PACKAGE_NAME}}-${{ steps.get_version.outputs.VERSION }}-release-${{env.OS_TAG}}
+      - name: Publish signed archive for game-capture promotion
+        if: needs.build-win64.outputs.sign_release == 'true'
+        shell: pwsh
+        run: |
+          aws s3api put-object --bucket $env:RELEASE_BUCKET --key "${env:TARGET_ARTIFACT}-staged-signed.tar.gz" `
+            --body "${env:TARGET_ARTIFACT}.tar.gz" --if-none-match '*'
+          if ($LASTEXITCODE -ne 0) { throw "Signed archive upload failed with exit code $LASTEXITCODE" }
         env:
           TARGET_ARTIFACT: ${{env.PACKAGE_NAME}}-${{ steps.get_version.outputs.VERSION }}-release-${{env.OS_TAG}}
 
@@ -420,7 +548,7 @@ jobs:
       OS_TAG: "win64"
     steps:
       - name: 'Checkout'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 2
           repository: streamlabs/symsrv-scripts
@@ -428,7 +556,7 @@ jobs:
           ref: v1.3.0
           path: symsrv-scripts
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: build-artifacts-windows
           path: .
