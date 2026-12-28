@@ -272,6 +272,7 @@ jobs:
     runs-on: windows-2022
     outputs:
       sign_release: ${{ steps.release_mode.outputs.enabled }}
+      package_id: ${{ steps.upload_release_package.outputs.artifact-id }}
     env:
       OS_TAG: "win64"
     steps:
@@ -286,10 +287,16 @@ jobs:
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
         shell: pwsh
       - name: Select Windows release mode
-        if: github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && vars.WINDOWS_RELEASE_SIGNING == 'true'
+        if: github.event_name == 'push' && github.ref_type == 'tag' && vars.WINDOWS_RELEASE_SIGNING == 'true'
         id: release_mode
         shell: pwsh
-        run: '"enabled=true" >> $env:GITHUB_OUTPUT'
+        env:
+          RELEASE_REF_PROTECTED: ${{ github.ref_protected }}
+        run: |
+          if ($env:RELEASE_REF_PROTECTED -ne 'true') {
+            throw 'Windows release signing requires a protected release tag'
+          }
+          "enabled=true" >> $env:GITHUB_OUTPUT
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
@@ -313,9 +320,11 @@ jobs:
         env:
           PACKAGE_PATH: "${{env.SLFullDistributePath}}/${{env.InstallPath}}"
       - name: Upload compiled artifacts
+        id: upload_release_package
         uses: actions/upload-artifact@v4
         with:
           name: build-artifacts-windows
+          if-no-files-found: error
           path: |
             ${{env.SLBUILDDIRECTORY}}/
             tests/osn-tests/osn/index.ts
@@ -324,6 +333,8 @@ jobs:
     name: 'Run Windows Tests'
     needs: build-win64
     runs-on: windows-2022
+    outputs:
+      signing_inputs_id: ${{ steps.upload_signing_inputs.outputs.artifact-id }}
     env:
       OS_TAG: "win64"
     steps:
@@ -331,10 +342,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: 'recursive'
+      # Empty artifact-ids downloads every artifact. Make a missing output fail instead.
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: build-artifacts-windows
+          artifact-ids: ${{ needs.build-win64.outputs.package_id || 'missing' }}
+          merge-multiple: true
           path: .
       - name: Get the version
         id: get_version
@@ -372,7 +385,8 @@ jobs:
         if: needs.build-win64.outputs.sign_release == 'true'
         shell: pwsh
         run: ./ci/windows-release-binaries.ps1 -PackageDirectory "$env:SLFullDistributePath/$env:InstallPath" -SigningDirectory unsigned-windows-binaries
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload_signing_inputs
         if: needs.build-win64.outputs.sign_release == 'true'
         with:
           name: unsigned-windows-binaries
@@ -398,6 +412,8 @@ jobs:
     needs: [build-win64, run-tests-win64]
     if: needs.build-win64.outputs.sign_release == 'true'
     runs-on: signing
+    outputs:
+      signed_binaries_id: ${{ steps.upload_signed_binaries.outputs.artifact-id }}
     environment: windows-release-signing
     permissions: {}
     timeout-minutes: 30
@@ -409,9 +425,10 @@ jobs:
           $directory = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
           New-Item -Path $directory -ItemType Directory -ErrorAction Stop | Out-Null
           "directory=$directory" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: unsigned-windows-binaries
+          artifact-ids: ${{ needs.run-tests-win64.outputs.signing_inputs_id || 'missing' }}
+          merge-multiple: true
           path: ${{ steps.staging.outputs.directory }}/binaries
       - name: Sign release binaries
         shell: powershell
@@ -426,7 +443,8 @@ jobs:
           [IO.File]::WriteAllLines($fileList, [string[]]$files.FullName)
           logisign client --client logitech-cpg-sign-client --app streamlabs --filelist $fileList
           if ($LASTEXITCODE -ne 0) { throw "logisign failed with exit code $LASTEXITCODE" }
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload_signed_binaries
         with:
           name: signed-windows-binaries
           path: ${{ steps.staging.outputs.directory }}/binaries/
@@ -458,14 +476,25 @@ jobs:
         with:
           persist-credentials: false
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: build-artifacts-windows
+          artifact-ids: ${{ needs.build-win64.outputs.package_id || 'missing' }}
+          merge-multiple: true
           path: .
-      - uses: actions/download-artifact@v8
+      - name: Require one signed artifact
+        if: needs.build-win64.outputs.sign_release == 'true'
+        shell: pwsh
+        env:
+          SIGNED_ARTIFACT_ID: ${{ needs.sign-windows-release.outputs.signed_binaries_id }}
+        run: |
+          if ($env:SIGNED_ARTIFACT_ID -cnotmatch '\A[1-9][0-9]*\z') {
+            throw 'Expected a single signed artifact ID'
+          }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: needs.build-win64.outputs.sign_release == 'true'
         with:
-          name: signed-windows-binaries
+          artifact-ids: ${{ needs.sign-windows-release.outputs.signed_binaries_id }}
+          merge-multiple: true
           path: signed-windows-binaries
       - name: Verify and overlay signed release binaries
         if: needs.build-win64.outputs.sign_release == 'true'

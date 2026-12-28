@@ -42,7 +42,7 @@ function Test-ReleaseSignature([string]$Path, [string]$PinnedInputPath) {
         return $false
     }
     $publisher = $signature.SignerCertificate.GetNameInfo('SimpleName', $false)
-    if ($publisher -ceq 'Logitech Inc') { return $true }
+    if ($publisher -ceq 'Logitech Inc') { return $null -ne $signature.TimeStamperCertificate }
     # Only digest-pinned libobs inputs can retain CEF's vendor signatures.
     # Every file returned from the signing runner must still be signed by Logitech.
     return ($publisher -ceq 'Microsoft Corporation' -and $PinnedInputPath -cin @(
@@ -93,7 +93,7 @@ if ($VerifyAndOverlay) {
             throw "Missing signed file: $relative"
         }
         if (-not (Test-ReleaseSignature $file)) {
-            throw "Expected a valid embedded Logitech Inc signature on $relative"
+            throw "Expected a valid timestamped embedded Logitech Inc signature on $relative"
         }
         Assert-SignedPeMatchesSource -Source (Join-Path $package $relative) -Signed $file
     }
