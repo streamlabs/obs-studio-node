@@ -192,7 +192,16 @@ set(
 )
 
 if(WIN32)
-	set (OBS_URL_EXTENSION "")
+    set(OBS_URL_EXTENSION "")
+    set(LIBOBS_DOWNLOAD_HASH_ARGS "")
+    if(NOT "$ENV{SignedLibOBSWindowsSHA256}" STREQUAL "")
+        string(TOLOWER "$ENV{SignedLibOBSWindowsSHA256}" SIGNED_LIBOBS_SHA256)
+        string(LENGTH "${SIGNED_LIBOBS_SHA256}" SIGNED_LIBOBS_HASH_LENGTH)
+        if(NOT SIGNED_LIBOBS_HASH_LENGTH EQUAL 64 OR NOT SIGNED_LIBOBS_SHA256 MATCHES "^[a-f0-9]+$")
+            message(FATAL_ERROR "SignedLibOBSWindowsSHA256 must be a SHA-256 digest")
+        endif()
+        set(LIBOBS_DOWNLOAD_HASH_ARGS URL_HASH "SHA256=${SIGNED_LIBOBS_SHA256}")
+    endif()
 elseif(APPLE)
 	set (OBS_URL_EXTENSION "-${CMAKE_OSX_ARCHITECTURES}")
 endif()
@@ -215,9 +224,15 @@ set(
     CACHE STRING "Additional CMake prefixes required by the libobs package"
 )
 
+set(OSN_LIBOBS_DOWNLOAD_URL "${OSN_LIBOBS_URL}")
+if(LIBOBS_DOWNLOAD_HASH_ARGS AND OSN_LIBOBS_URL STREQUAL OSN_DEFAULT_LIBOBS_URL)
+    string(REGEX REPLACE "[.]7z$" "-signed.7z" OSN_LIBOBS_DOWNLOAD_URL "${OSN_LIBOBS_URL}")
+endif()
+
 download_project(
     PROJ libobs
-    URL ${OSN_LIBOBS_URL}
+    URL ${OSN_LIBOBS_DOWNLOAD_URL}
+    ${LIBOBS_DOWNLOAD_HASH_ARGS}
     UPDATE_DISCONNECTED 1
 )
 

@@ -26,6 +26,8 @@ env:
   SLDistributeDirectory: distribute
   SLFullDistributePath: "streamlabs-build.app/distribute" # The .app extension is required to run macOS tests correctly.
   LibOBSVersion: 32.1.1sl35
+  # Update alongside the libobs version when consuming a signed Windows archive.
+  SignedLibOBSWindowsSHA256: ""
   PACKAGE_NAME: osn
 
 jobs:
@@ -268,6 +270,8 @@ jobs:
   build-win64:
     name: 'Build Windows 64-bit'
     runs-on: windows-2022
+    outputs:
+      sign_release: ${{ steps.release_mode.outputs.enabled }}
     env:
       OS_TAG: "win64"
     steps:
@@ -279,8 +283,13 @@ jobs:
         id: get_version
         run: |
           $version = $env:GITHUB_REF -replace 'refs/tags/', ''
-          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
         shell: pwsh
+      - name: Select Windows release mode
+        if: github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && vars.WINDOWS_RELEASE_SIGNING == 'true'
+        id: release_mode
+        shell: pwsh
+        run: '"enabled=true" >> $env:GITHUB_OUTPUT'
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
@@ -359,6 +368,17 @@ jobs:
           # ffmpeg is not on the runner, but libobs ships one and CMake installs all of
           # bin/64bit next to the osn binaries, so point the audio probe at that copy
           FFMPEG_PATH: ${{github.workspace}}\${{env.SLFullDistributePath}}\${{env.InstallPath}}\ffmpeg.exe
+      - name: Stage Windows release binaries
+        if: needs.build-win64.outputs.sign_release == 'true'
+        shell: pwsh
+        run: ./ci/windows-release-binaries.ps1 -PackageDirectory "$env:SLFullDistributePath/$env:InstallPath" -SigningDirectory unsigned-windows-binaries
+      - uses: actions/upload-artifact@v7
+        if: needs.build-win64.outputs.sign_release == 'true'
+        with:
+          name: unsigned-windows-binaries
+          path: unsigned-windows-binaries/
+          if-no-files-found: error
+          retention-days: 7
       # Run even after test failures so the PR still gets the flaky summary.
       - name: Publish flaky test check
         if: ${{ always() }}
@@ -374,19 +394,83 @@ jobs:
           FLAKY_TEST_SUMMARY: ${{ steps.run_tests.outputs.osn_flaky_summary }}
           TEST_STEP_CONCLUSION: ${{ steps.run_tests.conclusion }}
 
+  sign-windows-release:
+    needs: [build-win64, run-tests-win64]
+    if: needs.build-win64.outputs.sign_release == 'true'
+    runs-on: signing
+    environment: windows-release-signing
+    permissions: {}
+    timeout-minutes: 30
+    steps:
+      - name: Create signing directory
+        id: staging
+        shell: powershell
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+          New-Item -Path $directory -ItemType Directory -ErrorAction Stop | Out-Null
+          "directory=$directory" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+      - uses: actions/download-artifact@v8
+        with:
+          name: unsigned-windows-binaries
+          path: ${{ steps.staging.outputs.directory }}/binaries
+      - name: Sign release binaries
+        shell: powershell
+        working-directory: ${{ steps.staging.outputs.directory }}
+        run: |
+          $files = @(Get-ChildItem -LiteralPath binaries -File -Recurse | Sort-Object FullName)
+          if ($files.Count -eq 0) { throw 'No Windows release binaries to sign' }
+          if (@($files | Where-Object Extension -NotIn '.dll', '.exe', '.node').Count) {
+            throw 'Unexpected file in signing payload'
+          }
+          $fileList = Join-Path $PWD 'signing-files.txt'
+          [IO.File]::WriteAllLines($fileList, [string[]]$files.FullName)
+          logisign client --client logitech-cpg-sign-client --app streamlabs --filelist $fileList
+          if ($LASTEXITCODE -ne 0) { throw "logisign failed with exit code $LASTEXITCODE" }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed-windows-binaries
+          path: ${{ steps.staging.outputs.directory }}/binaries/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove signing files
+        if: always() && steps.staging.outputs.directory != ''
+        env:
+          SIGNING_DIRECTORY: ${{ steps.staging.outputs.directory }}
+        shell: powershell
+        run: |
+          $directory = (Resolve-Path -LiteralPath $env:SIGNING_DIRECTORY).ProviderPath
+          $temp = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).ProviderPath
+          if ((Split-Path -Parent $directory) -ne $temp) { throw 'Unexpected signing directory' }
+          Remove-Item -LiteralPath $directory -Recurse -Force
+
   package-and-deploy-win64:
     name: 'Package and Deploy Windows'
-    needs: run-tests-win64
-    if: ${{ needs.run-tests-win64.result == 'success' && startsWith(github.ref, 'refs/tags/') }}
+    needs: [build-win64, run-tests-win64, sign-windows-release]
+    if: >-
+      !cancelled() && needs.run-tests-win64.result == 'success' && github.ref_type == 'tag' &&
+      (needs.sign-windows-release.result == 'success' || needs.build-win64.outputs.sign_release != 'true')
     runs-on: windows-2022
     env:
       OS_TAG: "win64"
     steps:
+      - uses: actions/checkout@v4
+        if: needs.build-win64.outputs.sign_release == 'true'
+        with:
+          persist-credentials: false
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
           name: build-artifacts-windows
           path: .
+      - uses: actions/download-artifact@v8
+        if: needs.build-win64.outputs.sign_release == 'true'
+        with:
+          name: signed-windows-binaries
+          path: signed-windows-binaries
+      - name: Verify and overlay signed release binaries
+        if: needs.build-win64.outputs.sign_release == 'true'
+        shell: pwsh
+        run: ./ci/windows-release-binaries.ps1 -PackageDirectory "$env:SLFullDistributePath/$env:InstallPath" -SigningDirectory signed-windows-binaries -VerifyAndOverlay
       - name: Get the version
         id: get_version
         run: |
@@ -405,9 +489,18 @@ jobs:
           aws-access-key-id: ${{secrets.AWS_RELEASE_ACCESS_KEY_ID}}
           aws-secret-access-key: ${{secrets.AWS_RELEASE_SECRET_ACCESS_KEY}}
           aws-region: us-west-2
-      - name: Deploy
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Deploy legacy release
+        if: needs.build-win64.outputs.sign_release != 'true'
         run: aws s3 cp ${{env.TARGET_ARTIFACT}}.tar.gz s3://${{env.RELEASE_BUCKET}} --acl public-read
+        env:
+          TARGET_ARTIFACT: ${{env.PACKAGE_NAME}}-${{ steps.get_version.outputs.VERSION }}-release-${{env.OS_TAG}}
+      - name: Publish signed archive for game-capture promotion
+        if: needs.build-win64.outputs.sign_release == 'true'
+        shell: pwsh
+        run: |
+          aws s3api put-object --bucket $env:RELEASE_BUCKET --key "${env:TARGET_ARTIFACT}-staged-signed.tar.gz" `
+            --body "${env:TARGET_ARTIFACT}.tar.gz" --if-none-match '*'
+          if ($LASTEXITCODE -ne 0) { throw "Signed archive upload failed with exit code $LASTEXITCODE" }
         env:
           TARGET_ARTIFACT: ${{env.PACKAGE_NAME}}-${{ steps.get_version.outputs.VERSION }}-release-${{env.OS_TAG}}
 
